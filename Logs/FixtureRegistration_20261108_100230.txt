@@ -1,0 +1,7 @@
+[2026-11-08 10:02:30] ===== RegisterFixtureBores =====
+Left bore:  X0.0080 Y0.0023  diameter X0.9989 Y0.9994  surfaceZ=0.0000
+Right bore: X45.9972 Y-0.0066  diameter X0.9990 Y0.9994  surfaceZ=-0.0003
+Bore separation: 45.9972" (nominal 46.0", error -0.0028") -- X origin split by +0.0014"
+Z origin split by +0.0002" (midpoint between bores)
+G68 rotation applied: -0.0082 degrees
+Origin in machine coords: X4.9870 Y13.6191 Z-4.1320

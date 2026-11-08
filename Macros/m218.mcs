@@ -1,0 +1,8 @@
+function m218()
+    local inst = mc.mcGetInstance()
+    return ProbeScripts.RegisterFixtureBores(inst) or mc.MERROR_NOERROR
+end
+
+if mc.mcInEditor() == 1 then
+    m218()
+end

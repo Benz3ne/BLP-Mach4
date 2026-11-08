@@ -542,3 +542,35 @@
   End Mach:   (25.7363, 10.6605, -5.3067)
   PROBE TRIGGERED - Collision detected
 
+[2026-11-01 12:16:14] ProtectedMove Collision:
+  Type: inc, Feed: 100.0
+  Start Work: (-25.0531, -2.6700, 0.2499)
+  Start Mach: (13.9719, 13.2924, -3.8232)
+  End Work:   (-25.0531, -2.6700, -0.0903)
+  End Mach:   (13.9719, 13.2924, -4.1634)
+  PROBE TRIGGERED - Collision detected
+
+[2026-11-01 12:16:16] ProtectedMove Collision:
+  Type: inc, Feed: 50.0
+  Start Work: (-25.0531, -2.6700, 0.2499)
+  Start Mach: (13.9719, 13.2924, -3.8232)
+  End Work:   (-25.0531, -2.6700, -0.0352)
+  End Mach:   (13.9719, 13.2924, -4.1083)
+  PROBE TRIGGERED - Collision detected
+
+[2026-11-01 12:40:00] ProtectedMove Collision:
+  Type: inc, Feed: 100.0
+  Start Work: (23.0431, -0.0418, 0.2500)
+  Start Mach: (51.0407, 15.9139, -3.8211)
+  End Work:   (23.0431, -0.0418, -0.0870)
+  End Mach:   (51.0407, 15.9139, -4.1580)
+  PROBE TRIGGERED - Collision detected
+
+[2026-11-01 12:40:01] ProtectedMove Collision:
+  Type: inc, Feed: 50.0
+  Start Work: (23.0431, -0.0418, 0.2500)
+  Start Mach: (51.0407, 15.9139, -3.8211)
+  End Work:   (23.0431, -0.0418, -0.0315)
+  End Mach:   (51.0407, 15.9139, -4.1026)
+  PROBE TRIGGERED - Collision detected
+

@@ -3092,6 +3092,183 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride)
 end
 
 
+-- Registers G55 X/Y/Z and the G68 rotation from the two alignment bores
+-- only -- no fixture ID holes, no key probing. For bringing up a brand new
+-- fixture blank: run this first to get a reliable, repeatable origin, then
+-- cut the ID holes and any other registration features relative to it
+-- before ever running ProbeKeys on it.
+function ProbeScripts.RegisterFixtureBores(inst)
+    if not ProbeScripts.CheckProbeDeployed(inst) then return end
+
+    mc.mcCntlGcodeExecuteWait(inst, "G55")
+    mc.mcCntlGcodeExecuteWait(inst, "G69")
+
+    local SINGLE_TAP_FEEDRATE = 40
+    local BORE_SEPARATION = 46.0
+    local safeTraverseZ = 2.0
+
+    local calibrationOffsets = {}
+    local doubleResults = {}
+    local singleResults = {["+X"] = {}, ["-X"] = {}, ["+Y"] = {}, ["-Y"] = {}, ["-Z"] = {}}
+    local centeringHeightMachine
+
+    -- ========== LEFT BORE ==========
+
+    local boreMachineX = mc.mcCntlGetPoundVar(inst, 540)
+    local boreMachineY = mc.mcCntlGetPoundVar(inst, 541)
+
+    if boreMachineX == 0 and boreMachineY == 0 then
+        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in System Settings > Keytop Replacement.",
+            "Configuration Required", wx.wxOK + wx.wxICON_ERROR)
+        return false
+    end
+
+    local toolXOffset = mc.mcToolGetData(inst, mc.MTOOL_MILL_X, 1) or 0
+    local toolYOffset = mc.mcToolGetData(inst, mc.MTOOL_MILL_Y, 1) or 0
+    local spindleTargetX = boreMachineX + toolXOffset
+    local spindleTargetY = boreMachineY + toolYOffset
+
+    mc.mcCntlSetLastError(inst, "Moving to left bore...")
+    mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z-0.05")
+    if not ProbeScripts.ProtectedMove(inst, "mach", spindleTargetX, spindleTargetY, nil, 300) then return false end
+
+    doubleResults["-Z"] = ProbeScripts.Probe(inst, 5, false, false, nil, nil, false, nil)
+    local boreBottomZ = doubleResults["-Z"]
+    mc.mcCntlGcodeExecuteWait(inst, "G91 G0 Z0.25")
+    centeringHeightMachine = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
+
+    doubleResults["+X"] = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
+    doubleResults["-X"] = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
+    doubleResults["+Y"] = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
+    doubleResults["-Y"] = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+
+    local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
+    local leftBoreCenterY = (doubleResults["+Y"] + doubleResults["-Y"]) / 2
+    local leftBoreDiameterX = doubleResults["+X"] - doubleResults["-X"]
+    local leftBoreDiameterY = doubleResults["+Y"] - doubleResults["-Y"]
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
+
+    for cycle = 1, 3 do
+        singleResults["+X"][cycle] = ProbeScripts.Probe(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-X"][cycle] = ProbeScripts.Probe(inst, 2, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["+Y"][cycle] = ProbeScripts.Probe(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-Y"][cycle] = ProbeScripts.Probe(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-Z"][cycle] = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+    end
+    for direction, singles in pairs(singleResults) do
+        local sum = 0
+        for _, v in ipairs(singles) do sum = sum + (v - doubleResults[direction]) end
+        calibrationOffsets[direction] = sum / #singles
+    end
+
+    mc.mcAxisSetPos(inst, mc.X_AXIS, 0)
+    mc.mcAxisSetPos(inst, mc.Y_AXIS, 0)
+
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", boreBottomZ + 1))
+    if not ProbeScripts.ProtectedMove(inst, "inc", 0.6, nil, nil, 200) then return false end
+    local leftSurfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
+    if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 200) then return false end
+
+    -- ========== RIGHT BORE ==========
+
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 300) then return false end
+    if not ProbeScripts.ProtectedMove(inst, "mach", nil, nil, centeringHeightMachine) then return false end
+
+    local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
+    local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
+    local rightBoreCenterX = (xEdge1 + xEdge2) / 2
+    local rightBoreDiameterX = xEdge1 - xEdge2
+    local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
+    local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    local rightBoreCenterY = (yEdge1 + yEdge2) / 2
+    local rightBoreDiameterY = yEdge1 - yEdge2
+
+    local angleDegrees = 0
+    if math.abs(rightBoreCenterX) > 0.001 then
+        angleDegrees = math.atan(rightBoreCenterY / rightBoreCenterX) * 180 / math.pi
+    end
+
+    -- Mirror the left bore's surface probe at the right bore -- but to the
+    -- LEFT of it (toward the fixture's open middle, not off the far end).
+    -- See ProbeKeys for the full rationale (G68 can't correct a Z tilt).
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
+    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
+
+    local halfZError = rightSurfaceZ / 2
+    local currentZWork = mc.mcAxisGetPos(inst, mc.Z_AXIS)
+    mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZWork - halfZError)
+
+    -- Same split-the-error-from-center treatment as the X separation error
+    -- in ProbeKeys/InitialKeytopTrim/FinalKeytopShaping.
+    local separationError = rightBoreCenterX - BORE_SEPARATION
+    local halfSeparationError = separationError / 2
+    local currentXWork = mc.mcAxisGetPos(inst, mc.X_AXIS)
+    mc.mcAxisSetPos(inst, mc.X_AXIS, currentXWork - halfSeparationError)
+
+    local originMachineX = mc.mcAxisGetMachinePos(inst, mc.X_AXIS) - mc.mcAxisGetPos(inst, mc.X_AXIS)
+    local originMachineY = mc.mcAxisGetMachinePos(inst, mc.Y_AXIS) - mc.mcAxisGetPos(inst, mc.Y_AXIS)
+    local originMachineZ = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS) - mc.mcAxisGetPos(inst, mc.Z_AXIS)
+    ProbeScripts.LogFixtureOrigin(inst, "RegisterFixtureBores", nil, originMachineX, originMachineY, originMachineZ)
+
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", angleDegrees))
+
+    -- ========== RETURN TO ORIGIN ==========
+
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 300) then return false end
+
+    mc.mcCntlSetLastError(inst, string.format("Fixture bores registered -- G55/G68 set, angle %.4f deg", angleDegrees))
+
+    -- Persistent record of this registration -- bore roundness (diameter) is
+    -- a reaming/tooling quality check as much as an alignment one, so it's
+    -- worth keeping on file rather than just shown once in the dialog below.
+    local reportPath = string.format("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\FixtureRegistration_%s.txt",
+        os.date("%Y%m%d_%H%M%S"))
+    local reportFile = io.open(reportPath, "w")
+    if reportFile then
+        reportFile:write(string.format("[%s] ===== RegisterFixtureBores =====\n", os.date("%Y-%m-%d %H:%M:%S")))
+        reportFile:write(string.format("Left bore:  X%.4f Y%.4f  diameter X%.4f Y%.4f  surfaceZ=%.4f\n",
+            leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, leftSurfaceZ))
+        reportFile:write(string.format("Right bore: X%.4f Y%.4f  diameter X%.4f Y%.4f  surfaceZ=%.4f\n",
+            rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ))
+        reportFile:write(string.format("Bore separation: %.4f\" (nominal %.1f\", error %+.4f\") -- X origin split by %+.4f\"\n",
+            rightBoreCenterX, BORE_SEPARATION, separationError, -halfSeparationError))
+        reportFile:write(string.format("Z origin split by %+.4f\" (midpoint between bores)\n", -halfZError))
+        reportFile:write(string.format("G68 rotation applied: %.4f degrees\n", angleDegrees))
+        reportFile:write(string.format("Origin in machine coords: X%.4f Y%.4f Z%.4f\n",
+            originMachineX, originMachineY, originMachineZ))
+        reportFile:close()
+        mc.mcCntlSetLastError(inst, "Fixture registration logged to " .. reportPath)
+    end
+
+    wx.wxMessageBox(string.format(
+        "Fixture bore registration complete.\n\n" ..
+        "Left bore:  X%.4f Y%.4f  diameter X%.4f\" Y%.4f\"  surfaceZ=%.4f\"\n" ..
+        "Right bore: X%.4f Y%.4f  diameter X%.4f\" Y%.4f\"  surfaceZ=%.4f\"\n\n" ..
+        "Bore separation: %.4f\" (nominal %.1f\", error %+.4f\")\n" ..
+        "G68 rotation applied: %.4f degrees\n" ..
+        "Z origin set at midpoint (split %+.4f\")\n" ..
+        "X origin split by %+.4f\" to center the separation error\n\n" ..
+        "G55 is now set from the bores. The fixture has no ID yet -- cut the " ..
+        "ID holes and any other registration features now, before running " ..
+        "ProbeKeys on it for the first time.\n\n" ..
+        "Full results logged to:\n%s",
+        leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, leftSurfaceZ,
+        rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ,
+        rightBoreCenterX, BORE_SEPARATION, separationError,
+        angleDegrees,
+        -halfZError,
+        -halfSeparationError,
+        reportPath),
+        "Fixture Registered", wx.wxOK + wx.wxICON_INFORMATION)
+
+    return mc.MERROR_NOERROR
+end
+
+
 function ProbeScripts.ProbeKeys(inst)
     -- Heartbeat check helper (returns true if valid, false otherwise)
     local HEARTBEAT_FILE = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\FUSION_HEARTBEAT.txt"
@@ -3335,12 +3512,14 @@ function ProbeScripts.ProbeKeys(inst)
         local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
         local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
         local centerX = (xEdge1 + xEdge2) / 2
+        local diameterX = xEdge1 - xEdge2
 
         local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
         local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
         local centerY = (yEdge1 + yEdge2) / 2
+        local diameterY = yEdge1 - yEdge2
 
-        return centerX, centerY
+        return centerX, centerY, diameterX, diameterY
     end
 
     -- Validation helpers
@@ -3592,6 +3771,8 @@ function ProbeScripts.ProbeKeys(inst)
     -- Calculate and move to center
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
     local leftBoreCenterY = (doubleResults["+Y"] + doubleResults["-Y"]) / 2
+    local leftBoreDiameterX = doubleResults["+X"] - doubleResults["-X"]
+    local leftBoreDiameterY = doubleResults["+Y"] - doubleResults["-Y"]
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
     -- Single tap calibration for +X, -X, +Y, -Y, -Z
@@ -3638,21 +3819,30 @@ function ProbeScripts.ProbeKeys(inst)
         fixtureIDBits[i] = bitValue
     end
 
-    -- Verify check bits
+    -- Verify check bits. No valid ID is expected on a fixture that hasn't had
+    -- its ID holes drilled yet (e.g. during fixture creation) -- ask rather
+    -- than hard-abort, consistent with the rest of this macro never blocking
+    -- a probing run over a non-essential check.
+    local fixtureID = nil
     if fixtureIDBits[9] ~= 0 or fixtureIDBits[10] ~= 1 then
-        wx.wxMessageBox(string.format("Fixture ID check bits invalid!\n\nBit 9 = %d (expected 0)\nBit 10 = %d (expected 1)\n\nCheck fixture orientation.",
+        local result = wx.wxMessageBox(string.format(
+            "No valid fixture ID detected.\n\nBit 9 = %d (expected 0)\nBit 10 = %d (expected 1)\n\n"..
+            "This is expected if the fixture ID holes haven't been drilled yet (e.g. during fixture creation).\n\n"..
+            "Continue without a fixture ID?",
             fixtureIDBits[9], fixtureIDBits[10]),
-            "Fixture ID Error", wx.wxOK + wx.wxICON_ERROR)
-        return false
+            "No Fixture ID Found", wx.wxYES_NO + wx.wxICON_WARNING)
+        if result ~= wx.wxYES then
+            return false
+        end
+        mc.mcCntlSetLastError(inst, "No fixture ID detected - continuing without one")
+    else
+        -- Calculate fixture ID from first 8 bits
+        fixtureID = 0
+        for i = 1, 8 do
+            fixtureID = fixtureID + fixtureIDBits[i] * (2 ^ (i - 1))
+        end
+        mc.mcCntlSetLastError(inst, string.format("Fixture ID: %d", fixtureID))
     end
-
-    -- Calculate fixture ID from first 8 bits
-    local fixtureID = 0
-    for i = 1, 8 do
-        fixtureID = fixtureID + fixtureIDBits[i] * (2 ^ (i - 1))
-    end
-
-    mc.mcCntlSetLastError(inst, string.format("Fixture ID: %d", fixtureID))
 
     -- ========== RIGHT BORE PROBING ==========
 
@@ -3661,7 +3851,7 @@ function ProbeScripts.ProbeKeys(inst)
 
     -- Drop down to centering height
     if not ProbeScripts.ProtectedMove(inst, "mach", nil, nil, centeringHeightMachine) then return false end
-    local rightBoreCenterX, rightBoreCenterY = probeBoreCenter()
+    local rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY = probeBoreCenter()
 
     -- Calculate and apply G68 rotation
     local yDifference = rightBoreCenterY
@@ -3671,6 +3861,23 @@ function ProbeScripts.ProbeKeys(inst)
         local angleRadians = math.atan(yDifference / xDifference)
         angleDegrees = angleRadians * 180 / math.pi
     end
+
+    -- Mirror the left bore's surface probe at the right bore -- but to the
+    -- LEFT of it (toward the fixture's open middle, not off the far end).
+    -- G68 only rotates in the XY plane -- it can't correct a Z tilt across
+    -- the fixture's length. Average the two bores' surface Z instead, same
+    -- "split the error from the center" logic used for X below.
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
+    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
+
+    local halfZError = rightSurfaceZ / 2
+    local currentZWork = mc.mcAxisGetPos(inst, mc.Z_AXIS)
+    mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZWork - halfZError)
+    writeReport(string.format(
+        "Right bore: X%.4f Y%.4f (diameter X%.4f Y%.4f) surfaceZ=%.4f -- Z origin split by %+.4f\" (midpoint between bores)",
+        rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ, -halfZError))
 
     -- The two bores should be BORE_SEPARATION apart. X was zeroed at the left
     -- bore, so any discrepancy from nominal would otherwise land entirely on
@@ -3761,12 +3968,13 @@ function ProbeScripts.ProbeKeys(inst)
     end
 
     writeReport(string.format("===== ProbeKeys %s - %s S/N %s =====", keyHalfName, params.make, params.serial))
-    writeReport(string.format("Fixture ID: %d", fixtureID))
+    writeReport(string.format("Fixture ID: %s", fixtureID and tostring(fixtureID) or "None (not detected)"))
     -- How far the prior G55 origin was from true bore center, before this
     -- run re-zeroed it. Small values across runs confirm the bore correction
     -- is realigning consistently; a large one (fixture bumped, G55 not what
     -- was expected, etc.) still gets fully corrected here, it's just visible.
-    writeReport(string.format("Left bore center: X%.4f Y%.4f", leftBoreCenterX, leftBoreCenterY))
+    writeReport(string.format("Left bore center: X%.4f Y%.4f  (diameter X%.4f Y%.4f)",
+        leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY))
     writeReport(string.format("Bore alignment angle: %.4f degrees", angleDegrees))
     writeReport(string.format("Probe Drop Depth: %.4f", PROBE_DROP_DEPTH))
     writeReport(string.format("Linearity Threshold: %.4f", LINEARITY_THRESHOLD))
@@ -4579,6 +4787,8 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- Calculate and move to center
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
     local leftBoreCenterY = (doubleResults["+Y"] + doubleResults["-Y"]) / 2
+    local leftBoreDiameterX = doubleResults["+X"] - doubleResults["-X"]
+    local leftBoreDiameterY = doubleResults["+Y"] - doubleResults["-Y"]
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
     -- Single tap calibration for -Z (only direction we need for key probing)
@@ -4595,6 +4805,8 @@ function ProbeScripts.InitialKeytopTrim(inst)
         return false
     end
     local surfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
+    mc.mcCntlSetLastError(inst, string.format("Left bore center: X%.4f Y%.4f  (diameter X%.4f Y%.4f)  surfaceZ=%.4f",
+        leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, surfaceZ))
 
     -- ========== RIGHT BORE PROBING (skip fixture ID) ==========
 
@@ -4613,10 +4825,12 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
     local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
     local rightBoreCenterX = (xEdge1 + xEdge2) / 2
+    local rightBoreDiameterX = xEdge1 - xEdge2
 
     local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
     local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
     local rightBoreCenterY = (yEdge1 + yEdge2) / 2
+    local rightBoreDiameterY = yEdge1 - yEdge2
 
     -- Calculate and apply G68 rotation
     local yDifference = rightBoreCenterY
@@ -4626,6 +4840,23 @@ function ProbeScripts.InitialKeytopTrim(inst)
         local angleRadians = math.atan(yDifference / xDifference)
         angleDegrees = angleRadians * 180 / math.pi
     end
+
+    -- Mirror the left bore's surface probe at the right bore -- but to the
+    -- LEFT of it (toward the fixture's open middle, not off the far end).
+    -- G68 only rotates in the XY plane -- it can't correct a Z tilt across
+    -- the fixture's length. Average the two bores' surface Z instead, same
+    -- "split the error from the center" logic used for X below.
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
+    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
+
+    local halfZError = rightSurfaceZ / 2
+    local currentZWork = mc.mcAxisGetPos(inst, mc.Z_AXIS)
+    mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZWork - halfZError)
+    mc.mcCntlSetLastError(inst, string.format(
+        "Right bore: X%.4f Y%.4f (diameter X%.4f Y%.4f) surfaceZ=%.4f -- Z origin split by %+.4f\" (midpoint)",
+        rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ, -halfZError))
 
     -- The two bores should be BORE_SEPARATION apart. X was zeroed at the left
     -- bore, so any discrepancy from nominal would otherwise land entirely on
@@ -4944,12 +5175,14 @@ function ProbeScripts.FinalKeytopShaping(inst)
         local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
         local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
         local centerX = (xEdge1 + xEdge2) / 2
+        local diameterX = xEdge1 - xEdge2
 
         local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
         local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
         local centerY = (yEdge1 + yEdge2) / 2
+        local diameterY = yEdge1 - yEdge2
 
-        return centerX, centerY
+        return centerX, centerY, diameterX, diameterY
     end
 
     -- ========== LEFT BORE POSITIONING ==========
@@ -5001,6 +5234,8 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- Calculate and move to center
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
     local leftBoreCenterY = (doubleResults["+Y"] + doubleResults["-Y"]) / 2
+    local leftBoreDiameterX = doubleResults["+X"] - doubleResults["-X"]
+    local leftBoreDiameterY = doubleResults["+Y"] - doubleResults["-Y"]
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
     -- Single tap calibration for -Z only
@@ -5011,7 +5246,8 @@ function ProbeScripts.FinalKeytopShaping(inst)
     writeReport(string.format("  -Z: %.6f", calibrationOffsets["-Z"]))
 
     -- Log left bore center and set datum
-    writeReport(string.format("Left bore center: X%.4f Y%.4f", leftBoreCenterX, leftBoreCenterY))
+    writeReport(string.format("Left bore center: X%.4f Y%.4f  (diameter X%.4f Y%.4f)",
+        leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY))
     mc.mcAxisSetPos(inst, mc.X_AXIS, 0)
     mc.mcAxisSetPos(inst, mc.Y_AXIS, 0)
 
@@ -5076,8 +5312,9 @@ function ProbeScripts.FinalKeytopShaping(inst)
     if not ProbeScripts.ProtectedMove(inst, "mach", nil, nil, centeringHeightMachine) then
         return false
     end
-    local rightBoreCenterX, rightBoreCenterY = probeBoreCenter("right")
-    writeReport(string.format("Right bore center (in datum coords): X%.4f Y%.4f", rightBoreCenterX, rightBoreCenterY))
+    local rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY = probeBoreCenter("right")
+    writeReport(string.format("Right bore center (in datum coords): X%.4f Y%.4f  (diameter X%.4f Y%.4f)",
+        rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY))
 
     -- Calculate and apply G68 rotation
     local yDifference = rightBoreCenterY
@@ -5090,6 +5327,22 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
     writeReport(string.format("Right bore position relative to left: X%.4f Y%.4f", xDifference, yDifference))
     writeReport(string.format("Bore alignment angle: %.4f degrees", angleDegrees))
+
+    -- Mirror the left bore's surface probe at the right bore -- but to the
+    -- LEFT of it (toward the fixture's open middle, not off the far end).
+    -- G68 only rotates in the XY plane -- it can't correct a Z tilt across
+    -- the fixture's length. Average the two bores' surface Z instead, same
+    -- "split the error from the center" logic used for X below.
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
+    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
+
+    local halfZError = rightSurfaceZ / 2
+    local currentZWork = mc.mcAxisGetPos(inst, mc.Z_AXIS)
+    mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZWork - halfZError)
+    writeReport(string.format("Right bore surface Z: %.4f\" -- Z origin split by %+.4f\" (midpoint between bores)",
+        rightSurfaceZ, -halfZError))
 
     -- The two bores should be BORE_SEPARATION apart. X was zeroed at the left
     -- bore, so any discrepancy from nominal would otherwise land entirely on

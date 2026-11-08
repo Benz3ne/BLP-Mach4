@@ -137,7 +137,7 @@ YToolChange=4.10871
 ZToolChange=-9.89271
 AutoProbe=1
 [Tool6]
-Length=4.03824
+Length=3.36817
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -167,7 +167,7 @@ YToolChange=4.12731
 ZToolChange=-9.88767
 AutoProbe=1
 [Tool8]
-Length=4.59356
+Length=3.87915
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -182,7 +182,7 @@ YToolChange=4.14651
 ZToolChange=-9.87878
 AutoProbe=1
 [Tool9]
-Length=3.1371
+Length=4.61226
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -228,7 +228,7 @@ ZToolChange=-5.41456
 AutoProbe=1
 Desc=1/2" Left Hand Two flute
 [Tool12]
-Length=3.5962
+Length=3.60978
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -243,7 +243,7 @@ XToolChange=8.94762
 YToolChange=107.413
 ZToolChange=-5.44704
 [Tool13]
-Length=2.95805
+Length=2.95588
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -393,7 +393,7 @@ XToolChange=44.3514
 YToolChange=107.334
 ZToolChange=-5.64409
 [Tool23]
-Length=3.23905
+Length=3.18746
 LengthWear=0
 Diameter=0
 DiameterWear=0
