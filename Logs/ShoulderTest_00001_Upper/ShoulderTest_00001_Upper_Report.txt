@@ -1,0 +1,7 @@
+[2026-09-27 12:00:00] ===== ProbeKeys Upper - ShoulderTest S/N 00001 =====
+[2026-09-27 12:00:00] Fixture ID: 1
+[2026-09-27 12:00:00] Bore alignment angle: 0.0000 degrees
+[2026-09-27 12:00:00] CSV output file: C:\Mach4Hobby\Profiles\BLP\Logs\ShoulderTest_00001_Upper\ShoulderTest_00001_Upper.csv
+[2026-09-27 12:05:00] Shoulder Length estimate: 1.6500
+[2026-09-27 12:05:00] ===== ProbeKeys Upper Half Completed Successfully =====
+[2026-09-27 13:00:00] ===== Final Shaping Started =====
