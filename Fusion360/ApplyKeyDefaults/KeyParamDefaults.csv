@@ -1,0 +1,233 @@
+Name,Value,Unit,Comment
+ShoulderLength,1.645,in,Shared Upper+Lower value -- see notes
+KeyHeight,0.420,in,Kingsbury Upper trimmed key height (Lower ~0.345); set per section when testing
+EdgeChamfer,0.0135,in,Medium preset
+LipFillet,0.085,in,Medium preset
+Key1X,1.7500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key1Angle,0,deg,Lower
+Key1Width,0.9072,in,Lower Kingsbury median
+Key1RStep,0.1370,in,Lower Kingsbury median
+Key3X,3.4500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key3Angle,0,deg,Lower
+Key3Width,0.8438,in,Lower Kingsbury median
+Key3LStep,0.3874,in,Lower Kingsbury median
+Key4X,5.1500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key4Angle,0,deg,Lower
+Key4Width,0.8394,in,Lower Kingsbury median
+Key4RStep,0.3356,in,Lower Kingsbury median
+Key6X,6.8500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key6Angle,0,deg,Lower
+Key6Width,0.8572,in,Lower Kingsbury median
+Key6LStep,0.1939,in,Lower Kingsbury median
+Key6RStep,0.1667,in,Lower Kingsbury median
+Key8X,8.5500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key8Angle,0,deg,Lower
+Key8Width,0.8722,in,Lower Kingsbury median
+Key8LStep,0.3801,in,Lower Kingsbury median
+Key9X,10.2500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key9Angle,0,deg,Lower
+Key9Width,0.8645,in,Lower Kingsbury median
+Key9RStep,0.3852,in,Lower Kingsbury median
+Key11X,11.9500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key11Angle,0,deg,Lower
+Key11Width,0.8535,in,Lower Kingsbury median
+Key11LStep,0.1353,in,Lower Kingsbury median
+Key11RStep,0.2548,in,Lower Kingsbury median
+Key13X,13.6500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key13Angle,0,deg,Lower
+Key13Width,0.8632,in,Lower Kingsbury median
+Key13LStep,0.2662,in,Lower Kingsbury median
+Key13RStep,0.1311,in,Lower Kingsbury median
+Key15X,15.3500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key15Angle,0,deg,Lower
+Key15Width,0.8464,in,Lower Kingsbury median
+Key15LStep,0.3981,in,Lower Kingsbury median
+Key16X,17.0500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key16Angle,0,deg,Lower
+Key16Width,0.8613,in,Lower Kingsbury median
+Key16RStep,0.3577,in,Lower Kingsbury median
+Key18X,18.7500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key18Angle,0,deg,Lower
+Key18Width,0.8677,in,Lower Kingsbury median
+Key18LStep,0.1739,in,Lower Kingsbury median
+Key18RStep,0.1858,in,Lower Kingsbury median
+Key20X,20.4500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key20Angle,0,deg,Lower
+Key20Width,0.8693,in,Lower Kingsbury median
+Key20LStep,0.3832,in,Lower Kingsbury median
+Key21X,22.1500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key21Angle,0,deg,Lower
+Key21Width,0.8636,in,Lower Kingsbury median
+Key21RStep,0.3825,in,Lower Kingsbury median
+Key23X,23.8500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key23Angle,0,deg,Lower
+Key23Width,0.8670,in,Lower Kingsbury median
+Key23LStep,0.1432,in,Lower Kingsbury median
+Key23RStep,0.2627,in,Lower Kingsbury median
+Key25X,25.5500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key25Angle,0,deg,Lower
+Key25Width,0.8680,in,Lower Kingsbury median
+Key25LStep,0.2675,in,Lower Kingsbury median
+Key25RStep,0.1295,in,Lower Kingsbury median
+Key27X,27.2500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key27Angle,0,deg,Lower
+Key27Width,0.8630,in,Lower Kingsbury median
+Key27LStep,0.3994,in,Lower Kingsbury median
+Key28X,28.9500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key28Angle,0,deg,Lower
+Key28Width,0.8692,in,Lower Kingsbury median
+Key28RStep,0.3801,in,Lower Kingsbury median
+Key30X,30.6500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key30Angle,0,deg,Lower
+Key30Width,0.8602,in,Lower Kingsbury median
+Key30LStep,0.1838,in,Lower Kingsbury median
+Key30RStep,0.1676,in,Lower Kingsbury median
+Key32X,32.3500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key32Angle,0,deg,Lower
+Key32Width,0.8608,in,Lower Kingsbury median
+Key32LStep,0.3694,in,Lower Kingsbury median
+Key33X,34.0500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key33Angle,0,deg,Lower
+Key33Width,0.8623,in,Lower Kingsbury median
+Key33RStep,0.3804,in,Lower Kingsbury median
+Key35X,35.7500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key35Angle,0,deg,Lower
+Key35Width,0.8457,in,Lower Kingsbury median
+Key35LStep,0.1426,in,Lower Kingsbury median
+Key35RStep,0.2474,in,Lower Kingsbury median
+Key37X,37.4500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key37Angle,0,deg,Lower
+Key37Width,0.8629,in,Lower Kingsbury median
+Key37LStep,0.2631,in,Lower Kingsbury median
+Key37RStep,0.1256,in,Lower Kingsbury median
+Key39X,39.1500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key39Angle,0,deg,Lower
+Key39Width,0.8662,in,Lower Kingsbury median
+Key39LStep,0.4011,in,Lower Kingsbury median
+Key40X,40.8500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key40Angle,0,deg,Lower
+Key40Width,0.8684,in,Lower Kingsbury median
+Key40RStep,0.3735,in,Lower Kingsbury median
+Key42X,42.5500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key42Angle,0,deg,Lower
+Key42Width,0.8525,in,Lower Kingsbury median
+Key42LStep,0.1789,in,Lower Kingsbury median
+Key42RStep,0.1636,in,Lower Kingsbury median
+Key44X,44.2500,in,Lower nominal grid (1.75 + 1.7 per key)
+Key44Angle,0,deg,Lower
+Key44Width,0.8530,in,Lower Kingsbury median
+Key44LStep,0.3563,in,Lower Kingsbury median
+Key45X,1.7500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key45Angle,0,deg,Upper
+Key45Width,0.8583,in,Upper Kingsbury median
+Key45RStep,0.3742,in,Upper Kingsbury median
+Key47X,3.4500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key47Angle,0,deg,Upper
+Key47Width,0.8433,in,Upper Kingsbury median
+Key47LStep,0.1354,in,Upper Kingsbury median
+Key47RStep,0.2359,in,Upper Kingsbury median
+Key49X,5.1500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key49Angle,0,deg,Upper
+Key49Width,0.8581,in,Upper Kingsbury median
+Key49LStep,0.2656,in,Upper Kingsbury median
+Key49RStep,0.1178,in,Upper Kingsbury median
+Key51X,6.8500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key51Angle,0,deg,Upper
+Key51Width,0.8639,in,Upper Kingsbury median
+Key51LStep,0.4028,in,Upper Kingsbury median
+Key52X,8.5500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key52Angle,0,deg,Upper
+Key52Width,0.8597,in,Upper Kingsbury median
+Key52RStep,0.3487,in,Upper Kingsbury median
+Key54X,10.2500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key54Angle,0,deg,Upper
+Key54Width,0.8467,in,Upper Kingsbury median
+Key54LStep,0.1940,in,Upper Kingsbury median
+Key54RStep,0.1666,in,Upper Kingsbury median
+Key56X,11.9500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key56Angle,0,deg,Upper
+Key56Width,0.8634,in,Upper Kingsbury median
+Key56LStep,0.3686,in,Upper Kingsbury median
+Key57X,13.6500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key57Angle,0,deg,Upper
+Key57Width,0.8769,in,Upper Kingsbury median
+Key57RStep,0.3997,in,Upper Kingsbury median
+Key59X,15.3500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key59Angle,0,deg,Upper
+Key59Width,0.8665,in,Upper Kingsbury median
+Key59LStep,0.1259,in,Upper Kingsbury median
+Key59RStep,0.2676,in,Upper Kingsbury median
+Key61X,17.0500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key61Angle,0,deg,Upper
+Key61Width,0.8549,in,Upper Kingsbury median
+Key61LStep,0.2449,in,Upper Kingsbury median
+Key61RStep,0.1377,in,Upper Kingsbury median
+Key63X,18.7500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key63Angle,0,deg,Upper
+Key63Width,0.8515,in,Upper Kingsbury median
+Key63LStep,0.3923,in,Upper Kingsbury median
+Key64X,20.4500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key64Angle,0,deg,Upper
+Key64Width,0.8451,in,Upper Kingsbury median
+Key64RStep,0.3335,in,Upper Kingsbury median
+Key66X,22.1500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key66Angle,0,deg,Upper
+Key66Width,0.8530,in,Upper Kingsbury median
+Key66LStep,0.2059,in,Upper Kingsbury median
+Key66RStep,0.1595,in,Upper Kingsbury median
+Key68X,23.8500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key68Angle,0,deg,Upper
+Key68Width,0.8525,in,Upper Kingsbury median
+Key68LStep,0.3875,in,Upper Kingsbury median
+Key69X,25.5500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key69Angle,0,deg,Upper
+Key69Width,0.8634,in,Upper Kingsbury median
+Key69RStep,0.3875,in,Upper Kingsbury median
+Key71X,27.2500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key71Angle,0,deg,Upper
+Key71Width,0.8504,in,Upper Kingsbury median
+Key71LStep,0.1631,in,Upper Kingsbury median
+Key71RStep,0.2197,in,Upper Kingsbury median
+Key73X,28.9500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key73Angle,0,deg,Upper
+Key73Width,0.8676,in,Upper Kingsbury median
+Key73LStep,0.2859,in,Upper Kingsbury median
+Key73RStep,0.1188,in,Upper Kingsbury median
+Key75X,30.6500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key75Angle,0,deg,Upper
+Key75Width,0.8627,in,Upper Kingsbury median
+Key75LStep,0.3961,in,Upper Kingsbury median
+Key76X,32.3500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key76Angle,0,deg,Upper
+Key76Width,0.8528,in,Upper Kingsbury median
+Key76RStep,0.3553,in,Upper Kingsbury median
+Key78X,34.0500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key78Angle,0,deg,Upper
+Key78Width,0.8498,in,Upper Kingsbury median
+Key78LStep,0.1908,in,Upper Kingsbury median
+Key78RStep,0.1626,in,Upper Kingsbury median
+Key80X,35.7500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key80Angle,0,deg,Upper
+Key80Width,0.8514,in,Upper Kingsbury median
+Key80LStep,0.3720,in,Upper Kingsbury median
+Key81X,37.4500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key81Angle,0,deg,Upper
+Key81Width,0.8644,in,Upper Kingsbury median
+Key81RStep,0.3785,in,Upper Kingsbury median
+Key83X,39.1500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key83Angle,0,deg,Upper
+Key83Width,0.8595,in,Upper Kingsbury median
+Key83LStep,0.1320,in,Upper Kingsbury median
+Key83RStep,0.2631,in,Upper Kingsbury median
+Key85X,40.8500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key85Angle,0,deg,Upper
+Key85Width,0.8447,in,Upper Kingsbury median
+Key85LStep,0.2494,in,Upper Kingsbury median
+Key85RStep,0.1215,in,Upper Kingsbury median
+Key87X,42.5500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key87Angle,0,deg,Upper
+Key87Width,0.8593,in,Upper Kingsbury median
+Key87LStep,0.4018,in,Upper Kingsbury median
+Key88X,44.2500,in,Upper nominal grid (1.75 + 1.7 per key)
+Key88Angle,0,deg,Upper
+Key88Width,0.8885,in,Upper Kingsbury median

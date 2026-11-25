@@ -15,8 +15,8 @@
       • Vacuum / dust-automation checks are skipped
       • All 5 keys are probed for Z height (no sampling interval)
 
-    CSV output format is identical to ProbeKeys so KeytopParametricUpdate.py
-    receives a valid trigger and can update Fusion 360 parameters.
+    CSV output format is identical to ProbeKeys, so Generate Shaping Files can send it to
+    Fusion 360 the same way. Like ProbeKeys, it doesn't trigger Fusion itself.
 ]]--
 
 function m214()
@@ -440,21 +440,8 @@ function m214()
     writeReport("===== Test ProbeKeys (5 Keys) Complete =====")
     reportFile:close()
 
-    -- ── Trigger Fusion add-in (same format as full ProbeKeys) ─────────────────
-    local triggerPath    = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\PROBE_COMPLETE_" .. pianoName .. ".txt"
-    local csvPathNetwork = csvPath:gsub("C:\\Mach4Hobby", "\\\\BLPCNC\\Mach4Hobby")
-    local triggerData    = string.format('{"csv_path": "%s", "piano_id": "%s", "avg_z": %.6f}',
-        csvPathNetwork:gsub("\\", "\\\\"), pianoName, avgZ)
-
-    local triggerFile = io.open(triggerPath, "w")
-    if triggerFile then
-        triggerFile:write(triggerData)
-        triggerFile:close()
-        mc.mcCntlSetLastError(inst, "Test ProbeKeys complete - trigger sent to Fusion")
-    else
-        wx.wxMessageBox("Warning: Could not create Fusion trigger file.\n\nManually trigger the add-in or re-run.",
-            "Trigger Warning", wx.wxOK + wx.wxICON_WARNING)
-    end
+    -- No Fusion trigger here, same as full ProbeKeys: generate from Generate Shaping Files.
+    mc.mcCntlSetLastError(inst, "Test ProbeKeys complete - data recorded; use Generate Shaping Files")
 
     return mc.MERROR_NOERROR
 end

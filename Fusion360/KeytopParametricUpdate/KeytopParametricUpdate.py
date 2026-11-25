@@ -27,6 +27,9 @@ _handlers = []
 # Configuration (from KeyParameterUpdate.py)
 CONFIG = {
     'plastic_thickness': 0.027,  # Added to shoulder length calculation
+    'shoulder_fence_floor': 0.015,  # min outlier fence half-width around the median shoulder Y
+    'shoulder_fence_mads': 3.0,     # fence = max(floor, this x MAD)
+    'shoulder_min_points': 3,       # fewer usable shoulders -> fall back to the shortest reading
     'max_rotation': 2.0,
     'angle_step': 0.01,
     'front_weight': 5,
@@ -83,24 +86,24 @@ def median(values):
     return (sorted_vals[n//2-1] + sorted_vals[n//2]) / 2.0
 
 
-def min_unless_outlier(values, fence_factor=1.5):
-    """Return minimum shoulder value, skipping low outliers.
-    Estimates spread from the upper half of values only so worn/outlier keys
-    in the lower tail don't contaminate the fence calculation."""
+def shoulder_back_y(values):
+    """Typical shoulder Y across all probed shoulders: the median of the
+    readings left after a two-sided outlier fence (median +/- max(floor,
+    k * MAD)). The previous shortest-reading approach matched the shortest key
+    in the set and left the rest up to ~0.035" short. With too few usable
+    readings it falls back to the shortest one (the conservative old value).
+    Mirrored by ProbeScripts.CalcShoulderLength in Mach4 -- keep in sync.
+    Returns (back_y, method, n_dropped)."""
     s = sorted(values)
-    if len(s) < 4:
-        return s[0]
+    if len(s) < CONFIG['shoulder_min_points']:
+        return s[0], 'shortest reading (too few points)', 0
     med = median(s)
-    upper = [v for v in s if v > med]
-    if not upper:
-        return s[0]
-    q3 = upper[len(upper) // 2]
-    iqr = q3 - med
-    if iqr == 0:
-        return s[0]
-    lower_fence = med - fence_factor * iqr
-    clean = [v for v in s if v >= lower_fence]
-    return clean[0] if clean else s[0]
+    mad = median([abs(v - med) for v in s]) * 1.4826
+    fence = max(CONFIG['shoulder_fence_floor'], CONFIG['shoulder_fence_mads'] * mad)
+    clean = [v for v in s if abs(v - med) <= fence]
+    if len(clean) < CONFIG['shoulder_min_points']:
+        return s[0], 'shortest reading (too few clean points)', len(s) - len(clean)
+    return median(clean), 'median', len(s) - len(clean)
 
 
 def rotate_point(point, angle_deg, center):
@@ -180,13 +183,13 @@ def calculate_global_params(probe_data):
         if key_data['5']:
             z_values.extend([p['Z'] for p in key_data['5']])
 
-    # Shoulder length: difference between median front Y and the minimum back/shoulder Y,
-    # skipping outliers (worn keys). Outlier fence derived from upper-half spread so
-    # damaged keys don't pull the estimate down.
+    # Shoulder length: median front Y to the typical (outlier-fenced median)
+    # shoulder Y -- see shoulder_back_y().
     if y_front_values and y_back_values:
         median_front_y = median(y_front_values)
-        back_y = min_unless_outlier(y_back_values)
+        back_y, method, dropped = shoulder_back_y(y_back_values)
         shoulder_length = abs(back_y - median_front_y) + CONFIG['plastic_thickness']
+        log(f"Shoulder from {len(y_back_values)} readings ({method}, {dropped} outlier(s) dropped)")
     else:
         shoulder_length = 0
 
