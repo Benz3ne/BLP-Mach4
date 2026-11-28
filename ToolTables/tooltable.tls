@@ -53,7 +53,7 @@ UsrField5=ProbeXOffset
 UsrFieldType5=Float(-1, 4)
 UsrFieldDesc5=Probe X Shift
 [Tool1]
-Length=6.1633
+Length=5.5591
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -76,7 +76,7 @@ Material=Carbide
 LastMeasured=2025-01-15 14:30:00
 AutoProbe=0
 [Tool2]
-Length=2.56364
+Length=4.65588
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -197,7 +197,7 @@ YToolChange=4.13304
 ZToolChange=-9.88618
 AutoProbe=1
 [Tool10]
-Length=3.00693
+Length=3.00909
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -213,7 +213,7 @@ YToolChange=107.468
 ZToolChange=-5.40141
 ProbeXOffset=-0.8000
 [Tool11]
-Length=3.69591
+Length=3.70842
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -228,7 +228,7 @@ ZToolChange=-5.41456
 AutoProbe=1
 Desc=1/2" Left Hand Two flute
 [Tool12]
-Length=3.65765
+Length=3.687
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -243,7 +243,7 @@ XToolChange=8.94762
 YToolChange=107.413
 ZToolChange=-5.44704
 [Tool13]
-Length=3.02407
+Length=3.05243
 LengthWear=0
 Diameter=0
 DiameterWear=0
@@ -1151,11 +1151,11 @@ YOffset=0
 YOffsetWear=0
 AutoProbe=0
 [Tool90]
-Length=1
+Length=0.0643858
 LengthWear=0
 Diameter=0
 DiameterWear=0
-Desc=Touch Probe
+Desc=Blower
 Pocket=0
 XOffset=7.6236
 XOffsetWear=0
@@ -1164,7 +1164,7 @@ YOffsetWear=0
 ToolType=Probe
 AutoProbe=0
 [Tool91]
-Length=2.16978
+Length=2.19731
 LengthWear=0
 Diameter=0
 DiameterWear=0

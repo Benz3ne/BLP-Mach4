@@ -14,3 +14,10 @@ Timestamp,Operation,FixtureID,OriginMachineX,OriginMachineY,OriginMachineZ
 2026-11-22 07:48:41,RegisterFixtureBores,,4.9744,13.6185,-4.1058
 2026-11-22 10:57:17,RegisterFixtureBores,,4.9772,13.6200,-4.1356
 2026-11-22 11:03:21,RegisterFixtureBores,,4.9813,13.6200,-4.1547
+2026-11-27 14:22:47,RegisterFixtureBores,,4.9773,13.6189,-4.1348
+2026-11-27 14:28:17,InitialKeytopTrim,,4.9755,13.6178,-4.1348
+2026-11-27 16:31:11,RegisterFixtureBores,,4.9886,13.6180,-4.7458
+2026-11-27 16:38:00,InitialKeytopTrim,,4.9889,13.6223,-4.7452
+2026-11-27 16:52:24,ProbeKeys,50.0,4.9875,13.6263,-4.7452
+2026-11-27 17:28:07,InitialKeytopTrim,,4.9914,13.6231,-4.7694
+2026-11-27 17:49:39,ProbeKeys,51.0,4.9908,13.6229,-4.7696

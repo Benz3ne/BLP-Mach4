@@ -1,0 +1,75 @@
+[2026-11-27 17:49:39] Right bore: X45.9946 Y0.0051 (diameter X0.9964 Y1.0014) surfaceZ=-0.0022 -- Z origin split by +0.0011" (midpoint between bores)
+[2026-11-27 17:49:39] Bore separation: 45.9946" (nominal 46.0", error -0.0054") -- X origin split by +0.0027"
+[2026-11-27 17:49:52] ===== ProbeKeys Lower - New_Kingsbury S/N 84727 =====
+[2026-11-27 17:49:52] Fixture ID: 51.0
+[2026-11-27 17:49:52] Left bore center: X0.0021 Y-0.0002  (diameter X0.9985 Y1.0022)
+[2026-11-27 17:49:52] Bore alignment angle: 0.0063 degrees
+[2026-11-27 17:49:52] Probe Drop Depth: 0.1500
+[2026-11-27 17:49:52] Linearity Threshold: 0.0100
+[2026-11-27 17:49:52] Single Tap Feedrate: 40.0 IPM
+[2026-11-27 17:49:52] CSV output file: C:\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.csv
+[2026-11-27 17:49:52] Single-tap calibration offsets:
+[2026-11-27 17:49:52]   -X: -0.027633
+[2026-11-27 17:49:52]   -Z: -0.026575
+[2026-11-27 17:49:52]   -Y: -0.027534
+[2026-11-27 17:49:52]   +Y: 0.028396
+[2026-11-27 17:49:52]   +X: 0.027411
+[2026-11-27 17:50:06] Sample key 1 (piano key 1): Z=0.3295
+[2026-11-27 17:50:09] Sample key 4 (piano key 6): Z=0.3371
+[2026-11-27 17:50:13] Sample key 7 (piano key 11): Z=0.3393
+[2026-11-27 17:50:16] Sample key 10 (piano key 16): Z=0.3394
+[2026-11-27 17:50:19] Sample key 13 (piano key 21): Z=0.3409
+[2026-11-27 17:50:23] Sample key 16 (piano key 27): Z=0.3403
+[2026-11-27 17:50:26] Sample key 19 (piano key 32): Z=0.3395
+[2026-11-27 17:50:30] Sample key 22 (piano key 37): Z=0.3399
+[2026-11-27 17:50:33] Sample key 25 (piano key 42): Z=0.3406
+[2026-11-27 17:50:33] Average Z height: 0.3385
+[2026-11-27 17:50:33] Traverse height: 0.8385
+[2026-11-27 17:50:33] Probe Z depth: 0.1885
+[2026-11-27 17:50:45] Sample key 1 Y front: -1.1786
+[2026-11-27 17:50:49] Sample key 4 Y front: -1.1784
+[2026-11-27 17:50:52] Sample key 7 Y front: -1.1775
+[2026-11-27 17:50:56] Sample key 10 Y front: -1.1775
+[2026-11-27 17:51:00] Sample key 13 Y front: -1.1769
+[2026-11-27 17:51:03] Sample key 16 Y front: -1.1771
+[2026-11-27 17:51:07] Sample key 19 Y front: -1.1760
+[2026-11-27 17:51:11] Sample key 22 Y front: -1.1747
+[2026-11-27 17:51:14] Sample key 25 Y front: -1.1801
+[2026-11-27 17:51:15] Probed 9 Y front edges
+[2026-11-27 17:52:15] Key 1: right side shoulder accessible (clearance: 0.1349)
+[2026-11-27 17:52:35] Key 3: left side shoulder accessible (clearance: 0.3162)
+[2026-11-27 17:53:48] Key 4: right side shoulder accessible (clearance: 0.3205)
+[2026-11-27 17:54:21] Key 6: left side shoulder accessible (clearance: 0.1760)
+[2026-11-27 17:54:42] Key 6: right side shoulder accessible (clearance: 0.1603)
+[2026-11-27 17:55:29] Key 8: left side shoulder accessible (clearance: 0.3048)
+[2026-11-27 17:56:29] Key 9: right side shoulder accessible (clearance: 0.3627)
+[2026-11-27 17:57:09] Key 11: right side shoulder accessible (clearance: 0.2570)
+[2026-11-27 17:57:28] Key 13: left side shoulder accessible (clearance: 0.2471)
+[2026-11-27 17:57:49] Key 13: right side shoulder accessible (clearance: 0.1293)
+[2026-11-27 17:58:09] Key 15: left side shoulder accessible (clearance: 0.3666)
+[2026-11-27 17:59:09] Key 16: right side shoulder accessible (clearance: 0.3437)
+[2026-11-27 17:59:28] Key 18: left side shoulder accessible (clearance: 0.1284)
+[2026-11-27 17:59:49] Key 18: right side shoulder accessible (clearance: 0.1838)
+[2026-11-27 18:00:08] Key 20: left side shoulder accessible (clearance: 0.2861)
+[2026-11-27 18:01:09] Key 21: right side shoulder accessible (clearance: 0.3766)
+[2026-11-27 18:02:15] Key 23: right side shoulder accessible (clearance: 0.1947)
+[2026-11-27 18:02:46] Key 25: left side shoulder accessible (clearance: 0.1907)
+[2026-11-27 18:03:06] Key 25: right side shoulder accessible (clearance: 0.1296)
+[2026-11-27 18:03:39] Key 27: left side shoulder accessible (clearance: 0.3035)
+[2026-11-27 18:04:51] Key 28: right side shoulder accessible (clearance: 0.3450)
+[2026-11-27 18:05:10] Key 30: left side shoulder accessible (clearance: 0.1373)
+[2026-11-27 18:05:31] Key 30: right side shoulder accessible (clearance: 0.1736)
+[2026-11-27 18:05:51] Key 32: left side shoulder accessible (clearance: 0.3058)
+[2026-11-27 18:07:03] Key 33: right side shoulder accessible (clearance: 0.3715)
+[2026-11-27 18:07:56] Key 35: right side shoulder accessible (clearance: 0.2489)
+[2026-11-27 18:08:15] Key 37: left side shoulder accessible (clearance: 0.2022)
+[2026-11-27 18:08:36] Key 37: right side shoulder accessible (clearance: 0.1332)
+[2026-11-27 18:09:08] Key 39: left side shoulder accessible (clearance: 0.3337)
+[2026-11-27 18:10:20] Key 40: right side shoulder accessible (clearance: 0.3657)
+[2026-11-27 18:11:13] Key 42: right side shoulder accessible (clearance: 0.1744)
+[2026-11-27 18:11:33] Key 44: left side shoulder accessible (clearance: 0.2914)
+[2026-11-27 18:14:32] Probed 32 accessible shoulders
+[2026-11-27 18:14:38] G68 rotation cleared
+[2026-11-27 18:14:38] ===== ProbeKeys Lower Half Completed Successfully =====
+[2026-11-27 18:14:38] Shoulder Length estimate: 1.6665
+[2026-11-27 18:14:38] Shoulder length vs New_Kingsbury_84727_Upper: this half 1.6665", other half 1.6649", diff 0.0016"

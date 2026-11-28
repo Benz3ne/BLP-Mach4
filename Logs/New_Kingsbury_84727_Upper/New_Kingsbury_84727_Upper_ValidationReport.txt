@@ -1,0 +1,22 @@
+===== Placement Validation Report =====
+Piano: New_Kingsbury  S/N: 84727  Section: Upper
+Date:  2026-11-27 17:23:04
+
+Thresholds: Z +/-0.025"  Y+ +/-0.020"  Shoulder 0.075"-0.500"
+
+RESULT: 2 ERROR(S) DETECTED
+
+  !! Y POSITION Key 66   measured=-1.1636"  median=-1.1938"  deviation=0.0302" (limit +/-0.020")
+  !! SHOULDER LENGTH  1.6649"  clean spread 0.0668" is large -- high variation in shoulder depth across section
+
+OUTLIER ADJUSTMENTS: 9 front X measurement(s) auto-excluded from validation
+Threshold: +/-0.012" from group median  (back groups not filtered -- key shape variation expected)
+  ** Key 49   +X: 2 front outlier(s) excluded
+  ** Key 54   +X: 4 front outlier(s) excluded
+  ** Key 59   +X: 1 front outlier(s) excluded
+  ** Key 64   -X: 1 front outlier(s) excluded
+  ** Key 68   +X: 3 front outlier(s) excluded
+  ** Key 83   +X: 3 front outlier(s) excluded
+  ** Key 85   +X: 3 front outlier(s) excluded
+  ** Key 87   +X: 4 front outlier(s) excluded
+  ** Key 88   +X: 3 front outlier(s) excluded
