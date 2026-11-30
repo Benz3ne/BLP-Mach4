@@ -2999,7 +2999,10 @@ end
 -- the shortest reading, which matched the shortest key in the set and left
 -- the rest up to ~0.035" short. With fewer than 3 usable readings it falls
 -- back to the shortest reading, since a median of 1-2 points can't be trusted.
-local SHOULDER_PLASTIC_THICKNESS = 0.027  -- caliper-calibrated 2026-08-23
+-- Probe-to-caliper correction: 0.0075 fit to New Kingsbury calipers with the
+-- 0.067" tip (Nov 2026); was 0.027 with the old 0.193" tip. Must match
+-- CONFIG['plastic_thickness'] in KeytopParametricUpdate.py.
+local SHOULDER_PLASTIC_THICKNESS = 0.0075
 local SHOULDER_FENCE_FLOOR = 0.015
 local SHOULDER_FENCE_MADS = 3.0
 local SHOULDER_MIN_POINTS = 3
@@ -3074,6 +3077,96 @@ function ProbeScripts.ShoulderFromCSV(csvPath)
     end
     f:close()
     return ProbeScripts.CalcShoulderLength(backs, fronts)
+end
+
+ProbeScripts.Median = medianOf
+
+-- ========== MIDDLE-C JUNCTION SHOULDER ==========
+-- Where the Lower and Upper sets meet (between key 44 E4 and key 45 F4) is
+-- where a shoulder mismatch shows most, so the shared shoulder for both
+-- halves is weighted toward the keys next to that boundary. Each half's
+-- readings get a bell-curve weight by white-key distance from it
+-- (sigma = 2 keys: 44/45 ~0.97, 42/47 ~0.75, 40/49 ~0.46, 37/52 ~0.08);
+-- keys far from middle C barely count.
+local SECTION_BOUNDARY_KEY = 44  -- last Lower key; Upper starts at 45
+local JUNCTION_SIGMA = 2.0       -- white keys
+local JUNCTION_MIN_WEIGHT = 0.5  -- less total weight than this -> too few nearby points
+
+local function isWhiteKey(k)
+    local n = (k + 20) % 12
+    return n == 0 or n == 2 or n == 4 or n == 5 or n == 7 or n == 9 or n == 11
+end
+
+-- White keys between key k and the section boundary (+0.5: the boundary
+-- sits between two keys, so the two keys touching it are each 0.5 away).
+local function whiteKeysFromBoundary(k)
+    local count = 0
+    if k <= SECTION_BOUNDARY_KEY then
+        for j = k + 1, SECTION_BOUNDARY_KEY do if isWhiteKey(j) then count = count + 1 end end
+    else
+        for j = SECTION_BOUNDARY_KEY + 1, k - 1 do if isWhiteKey(j) then count = count + 1 end end
+    end
+    return count + 0.5
+end
+
+-- One half's shoulder length near middle C: weighted median of its per-key
+-- shoulder readings (same per-reading formula as CalcShoulderLength).
+-- Returns value, totalWeight -- nil if the CSV has no shoulder/front data.
+function ProbeScripts.JunctionShoulderFromCSV(csvPath)
+    if not csvPath then return nil end
+    local f = io.open(csvPath, "r")
+    if not f then return nil end
+    local fronts, backs = {}, {}
+    local header = true
+    for line in f:lines() do
+        if header then
+            header = false
+        else
+            local _, key, dir, _, y = line:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)")
+            key, dir, y = tonumber(key), tonumber(dir), tonumber(y)
+            if dir == 3 and y then fronts[#fronts + 1] = y
+            elseif dir == 4 and y and key then backs[#backs + 1] = {key = key, y = y} end
+        end
+    end
+    f:close()
+    if #fronts == 0 or #backs == 0 then return nil end
+
+    local frontMed = medianOf(fronts)
+    local vw, total = {}, 0
+    for _, b in ipairs(backs) do
+        local d = whiteKeysFromBoundary(b.key)
+        local w = math.exp(-0.5 * (d / JUNCTION_SIGMA) ^ 2)
+        vw[#vw + 1] = {v = math.abs(b.y - frontMed) + SHOULDER_PLASTIC_THICKNESS, w = w}
+        total = total + w
+    end
+    table.sort(vw, function(a, b) return a.v < b.v end)
+    local acc = 0
+    for _, p in ipairs(vw) do
+        acc = acc + p.w
+        if acc >= total / 2 then return p.v, total end
+    end
+    return vw[#vw].v, total
+end
+
+-- Key height straight from a ProbeKeys CSV: median of the direction-5 (Z)
+-- readings, exactly what the Fusion add-in sets as KeyHeight.
+function ProbeScripts.KeyHeightFromCSV(csvPath)
+    if not csvPath then return nil end
+    local f = io.open(csvPath, "r")
+    if not f then return nil end
+    local zs = {}
+    local header = true
+    for line in f:lines() do
+        if header then
+            header = false
+        else
+            local _, _, dir, _, _, z = line:match("^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)")
+            dir, z = tonumber(dir), tonumber(z)
+            if dir == 5 and z then zs[#zs + 1] = z end
+        end
+    end
+    f:close()
+    return medianOf(zs)
 end
 
 -- ========== PER-KEY ROTATION (keep in sync with KeytopParametricUpdate.py) ==========
@@ -3156,7 +3249,17 @@ function ProbeScripts.ReadShoulderInfo(folderName)
         value = tonumber(content:match("Shoulder Length estimate: ([%d%.]+)"))
     end
 
+    -- Middle-C weighted value for the shared shoulder; falls back to the
+    -- half's overall value when it has too few readings near the boundary.
+    local junction, junctionWeight = ProbeScripts.JunctionShoulderFromCSV(csvPath)
+    local junctionFallback = false
+    if not junction or junctionWeight < JUNCTION_MIN_WEIGHT then
+        junction, junctionFallback = value, true
+    end
+
     return {
+        junction = junction,
+        junctionFallback = junctionFallback,
         folder = folderName,
         section = section,
         make = make,
@@ -3217,7 +3320,9 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
             detail = string.format("   (%s of %d readings%s)", si.method, si.n,
                 si.dropped > 0 and string.format(", %d outlier(s) dropped", si.dropped) or "")
         end
-        return string.format("Shoulder: %.4f\"%s%s", info.value, info.shaped and "   [CUT]" or "", detail)
+        return string.format("Near middle C: %.4f\"%s\nWhole half: %.4f\"%s%s",
+            info.junction, info.junctionFallback and "  (too few readings near middle C -- using whole half)" or "",
+            info.value, detail, info.shaped and "   [CUT]" or "")
     end
 
     local mySection = contextPianoName and sectionOf(contextPianoName)
@@ -3244,8 +3349,10 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
 
         local lowerInfo = (mySection == "Lower") and myInfo or sibInfo
         local upperInfo = (mySection == "Upper") and myInfo or sibInfo
-        local diff = lowerInfo.value - upperInfo.value
-        local avgValue = (lowerInfo.value + upperInfo.value) / 2
+        -- One continuous shoulder for both halves, centered where the sets
+        -- meet: the average of each half's middle-C-weighted value.
+        local diff = lowerInfo.junction - upperInfo.junction
+        local avgValue = (lowerInfo.junction + upperInfo.junction) / 2
 
         -- Default "which half was cut" to whichever one Final Shaping has
         -- already run on, if only one of them has -- and in that case default
@@ -3257,10 +3364,19 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
         local defaultTarget = 0
         if oneCut and not preferBoth then defaultTarget = lowerInfo.shaped and 2 or 1 end
 
+        local junctionText = string.format(
+            "Where the sets meet at middle C: Lower %.4f\" / Upper %.4f\" (difference %.4f\")\n" ..
+            "Shared shoulder centered on middle C: %.4f\"",
+            lowerInfo.junction, upperInfo.junction, math.abs(diff), avgValue)
+        if math.abs(diff) > SHOULDER_LENGTH_LIMIT then
+            junctionText = junctionText .. string.format(
+                "\n\nWARNING: the two sets don't meet at middle C (more than %.3f\" apart). A shared\n" ..
+                "shoulder leaves the keys on each side of middle C about %.4f\" off their own shoulders.",
+                SHOULDER_LENGTH_LIMIT, math.abs(diff) / 2)
+        end
+
         local fields = {
-            {type = "instructions", text = string.format(
-                "Shoulder length difference: %.4f\" (guideline limit %.3f\")",
-                math.abs(diff), SHOULDER_LENGTH_LIMIT)},
+            {type = "instructions", text = junctionText},
             {type = "section", label = lowerInfo.folder, children = {
                 {type = "instructions", text = describe(lowerInfo)},
             }},
@@ -3270,7 +3386,7 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
             {type = "separator"},
             {type = "radio", key = "resolution", label = "Resolution",
              options = {
-                 "Average the two",
+                 "Centered on middle C (recommended)",
                  string.format("Match already-cut half (up to %.3f\" adjustment)", SHOULDER_LENGTH_LIMIT),
                  "Custom value",
              },
@@ -3294,9 +3410,10 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
             -- Match the already-cut half, but never push the uncut half's
             -- target further than the tolerance limit from what was actually
             -- measured on it.
+            -- Compared at middle C, where a mismatch shows most.
             local cutIsLower = (params.cutHalf == 0)
-            local cutValue = cutIsLower and lowerInfo.value or upperInfo.value
-            local uncutValue = cutIsLower and upperInfo.value or lowerInfo.value
+            local cutValue = cutIsLower and lowerInfo.junction or upperInfo.junction
+            local uncutValue = cutIsLower and upperInfo.junction or lowerInfo.junction
             resolvedValue = math.max(uncutValue - SHOULDER_LENGTH_LIMIT,
                              math.min(uncutValue + SHOULDER_LENGTH_LIMIT, cutValue))
         elseif params.resolution == 2 then
@@ -3333,8 +3450,8 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
         end
 
         local confirmMsg = string.format(
-            "%s measured: %.4f\"\n%s measured: %.4f\"\n\nRegenerate %s using shoulder %.4f\"?%s%s",
-            lowerInfo.folder, lowerInfo.value, upperInfo.folder, upperInfo.value,
+            "Near middle C:  %s %.4f\"   %s %.4f\"\n\nRegenerate %s using shoulder %.4f\"?%s%s",
+            lowerInfo.folder, lowerInfo.junction, upperInfo.folder, upperInfo.junction,
             targetNames, resolvedValue, styleNote, cutWarning)
 
         local confirmResult = wx.wxMessageBox(confirmMsg, "Confirm Regeneration", wx.wxYES_NO + wx.wxICON_QUESTION)
@@ -4284,18 +4401,15 @@ function ProbeScripts.ProbeKeys(inst)
     writeBatchToCSV(csvFile, zProbeData)
     csvFile:close()
 
-    -- Calculate average Z height
-    local avgZ = 0
-    for _, z in ipairs(sampleZHeights) do
-        avgZ = avgZ + z
-    end
-    avgZ = avgZ / #sampleZHeights
+    -- Key height: median of the sampled keys -- the same value the Fusion
+    -- add-in sets as KeyHeight, so one low/high key can't shift it.
+    local keyHeightZ = medianOf(sampleZHeights)
 
     -- Set uniform traverse and probe heights
-    traverseHeight = avgZ + 0.5
-    probeZ = avgZ - PROBE_DROP_DEPTH
+    traverseHeight = keyHeightZ + 0.5
+    probeZ = keyHeightZ - PROBE_DROP_DEPTH
 
-    writeReport(string.format("Average Z height: %.4f", avgZ))
+    writeReport(string.format("Median Z height: %.4f", keyHeightZ))
     writeReport(string.format("Traverse height: %.4f", traverseHeight))
     writeReport(string.format("Probe Z depth: %.4f", probeZ))
 
@@ -4505,14 +4619,14 @@ function ProbeScripts.ProbeKeys(inst)
 
     local validationErrors = {}
 
-    -- Z seating check (sample keys against their average)
+    -- Z seating check (sample keys against their median)
     for i, zVal in ipairs(sampleZHeights) do
-        local dev = math.abs(zVal - avgZ)
+        local dev = math.abs(zVal - keyHeightZ)
         if dev > Z_TOLERANCE then
             local pk = TEST_KEYS[(i - 1) * SAMPLE_KEY_INTERVAL + 1][1]
             table.insert(validationErrors, string.format(
-                "Z SEATING  Key %-3d  measured=%.4f\"  avg=%.4f\"  deviation=%.4f\" (limit +/-%.3f\")",
-                pk, zVal, avgZ, dev, Z_TOLERANCE))
+                "Z SEATING  Key %-3d  measured=%.4f\"  median=%.4f\"  deviation=%.4f\" (limit +/-%.3f\")",
+                pk, zVal, keyHeightZ, dev, Z_TOLERANCE))
         end
     end
 
@@ -5655,9 +5769,16 @@ function ProbeScripts.FinalKeytopShaping(inst)
                 file:close()
                 local foundID = content:match("Fixture ID: (%d+)")
                 if foundID and tonumber(foundID) == searchFixtureID then
-                    local keyHeightStr = content:match("Average Z height: ([%-%d%.]+)")
-                    if keyHeightStr then
-                        return tonumber(keyHeightStr), folderName
+                    -- Median of the probed key Zs from the CSV -- the same
+                    -- KeyHeight Fusion built the shaping file from. Reports
+                    -- only carry it directly from Nov 2026 on (older ones
+                    -- logged the mean), so the CSV is the source of truth.
+                    local keyHeight = ProbeScripts.KeyHeightFromCSV(content:match("CSV output file: (.-)\r?\n"))
+                    if not keyHeight then
+                        keyHeight = tonumber(content:match("Median Z height: ([%-%d%.]+)"))
+                    end
+                    if keyHeight then
+                        return keyHeight, folderName
                     end
                 end
             end
@@ -6145,7 +6266,7 @@ function ProbeScripts.ApplyStyle(inst)
     local csvPathNetwork = csvPathLocal:gsub("C:\\Mach4Hobby", "\\\\BLPCNC\\Mach4Hobby")
     local triggerPath    = logsDir .. "\\PROBE_COMPLETE_" .. pianoName .. ".txt"
     local triggerData = string.format(
-        '{"csv_path": "%s", "piano_id": "%s", "avg_z": 0, "chamfer_style": "%s", "edge_chamfer": %.6f, "lip_fillet": %.6f}',
+        '{"csv_path": "%s", "piano_id": "%s", "chamfer_style": "%s", "edge_chamfer": %.6f, "lip_fillet": %.6f}',
         csvPathNetwork:gsub("\\", "\\\\"), pianoName, chamferStyle, preset.edge_chamfer, preset.lip_fillet)
 
     local tFile = io.open(triggerPath, "w")

@@ -26,7 +26,11 @@ _handlers = []
 
 # Configuration (from KeyParameterUpdate.py)
 CONFIG = {
-    'plastic_thickness': 0.027,  # Added to shoulder length calculation
+    # Probe-to-caliper correction added to the shoulder length (not a physical
+    # thickness). Fit to caliper checks: 0.027 with the old 0.193" tip (Aug 2026),
+    # 0.0075 with the 0.067" tip (New Kingsbury, Nov 2026). Must match
+    # SHOULDER_PLASTIC_THICKNESS in Macros/ProbeScripts.mcs.
+    'plastic_thickness': 0.0075,
     'shoulder_fence_floor': 0.015,  # min outlier fence half-width around the median shoulder Y
     'shoulder_fence_mads': 3.0,     # fence = max(floor, this x MAD)
     'shoulder_min_points': 3,       # fewer usable shoulders -> fall back to the shortest reading

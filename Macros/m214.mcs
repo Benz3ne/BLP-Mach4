@@ -258,12 +258,10 @@ function m214()
     writeBatchToCSV(csvFile, zProbeData)
     csvFile:close()
 
-    avgZ = 0
-    for _, z in ipairs(sampleZHeights) do avgZ = avgZ + z end
-    avgZ = avgZ / #sampleZHeights
+    avgZ = ProbeScripts.Median(sampleZHeights)  -- median, same as Fusion's KeyHeight
     traverseHeight = avgZ + 0.5
     probeZ = avgZ - PROBE_DROP_DEPTH
-    writeReport(string.format("Average Z: %.4f  traverseHeight: %.4f  probeZ: %.4f", avgZ, traverseHeight, probeZ))
+    writeReport(string.format("Median Z height: %.4f  traverseHeight: %.4f  probeZ: %.4f", avgZ, traverseHeight, probeZ))
 
     -- ── Y front edge probing — all 5 test keys ───────────────────────────────
     mc.mcCntlSetLastError(inst, "Probing Y front edges (5 keys)...")
