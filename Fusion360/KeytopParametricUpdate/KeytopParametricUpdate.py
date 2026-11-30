@@ -26,11 +26,12 @@ _handlers = []
 
 # Configuration (from KeyParameterUpdate.py)
 CONFIG = {
-    # Probe-to-caliper correction added to the shoulder length (not a physical
-    # thickness). Fit to caliper checks: 0.027 with the old 0.193" tip (Aug 2026),
-    # 0.0075 with the 0.067" tip (New Kingsbury, Nov 2026). Must match
-    # SHOULDER_PLASTIC_THICKNESS in Macros/ProbeScripts.mcs.
-    'plastic_thickness': 0.0075,
+    # Probe-to-caliper correction added to the shoulder length only -- not the
+    # keytop material (Z) thickness, which this add-in never sets. Fit to caliper
+    # checks: 0.027 with the old 0.193" tip (Aug 2026), 0.0075 with the 0.067"
+    # tip (New Kingsbury, Nov 2026). Must match SHOULDER_PROBE_CORRECTION in
+    # Macros/ProbeScripts.mcs.
+    'shoulder_probe_correction': 0.0075,
     'shoulder_fence_floor': 0.015,  # min outlier fence half-width around the median shoulder Y
     'shoulder_fence_mads': 3.0,     # fence = max(floor, this x MAD)
     'shoulder_min_points': 3,       # fewer usable shoulders -> fall back to the shortest reading
@@ -192,7 +193,7 @@ def calculate_global_params(probe_data):
     if y_front_values and y_back_values:
         median_front_y = median(y_front_values)
         back_y, method, dropped = shoulder_back_y(y_back_values)
-        shoulder_length = abs(back_y - median_front_y) + CONFIG['plastic_thickness']
+        shoulder_length = abs(back_y - median_front_y) + CONFIG['shoulder_probe_correction']
         log(f"Shoulder from {len(y_back_values)} readings ({method}, {dropped} outlier(s) dropped)")
     else:
         shoulder_length = 0

@@ -2993,16 +2993,18 @@ function ProbeScripts.CheckBoreRegistration(inst, context, separation, surfaceDe
 end
 
 -- ========== SHOULDER LENGTH (keep in sync with KeytopParametricUpdate.py) ==========
--- ShoulderLength = |typical shoulder Y - median front Y| + plastic thickness.
+-- ShoulderLength = |typical shoulder Y - median front Y| + shoulder probe correction.
 -- "Typical" is the median of the shoulder readings left after a two-sided
 -- outlier fence (median +/- max(0.015", 3 x MAD)). The previous version used
 -- the shortest reading, which matched the shortest key in the set and left
 -- the rest up to ~0.035" short. With fewer than 3 usable readings it falls
 -- back to the shortest reading, since a median of 1-2 points can't be trusted.
--- Probe-to-caliper correction: 0.0075 fit to New Kingsbury calipers with the
--- 0.067" tip (Nov 2026); was 0.027 with the old 0.193" tip. Must match
--- CONFIG['plastic_thickness'] in KeytopParametricUpdate.py.
-local SHOULDER_PLASTIC_THICKNESS = 0.0075
+-- Probe-to-caliper correction for the shoulder only (not the keytop material
+-- Z thickness -- see KEYTOP_MATERIAL_THICKNESS in Final Keytop Shaping):
+-- 0.0075 fit to New Kingsbury calipers with the 0.067" tip (Nov 2026); was
+-- 0.027 with the old 0.193" tip. Must match
+-- CONFIG['shoulder_probe_correction'] in KeytopParametricUpdate.py.
+local SHOULDER_PROBE_CORRECTION = 0.0075
 local SHOULDER_FENCE_FLOOR = 0.015
 local SHOULDER_FENCE_MADS = 3.0
 local SHOULDER_MIN_POINTS = 3
@@ -3052,7 +3054,7 @@ function ProbeScripts.CalcShoulderLength(backYs, frontYs)
         end
     end
 
-    return math.abs(backY - frontMed) + SHOULDER_PLASTIC_THICKNESS, info
+    return math.abs(backY - frontMed) + SHOULDER_PROBE_CORRECTION, info
 end
 
 -- Same calculation straight from a ProbeKeys CSV (direction 4 = shoulder,
@@ -3136,7 +3138,7 @@ function ProbeScripts.JunctionShoulderFromCSV(csvPath)
     for _, b in ipairs(backs) do
         local d = whiteKeysFromBoundary(b.key)
         local w = math.exp(-0.5 * (d / JUNCTION_SIGMA) ^ 2)
-        vw[#vw + 1] = {v = math.abs(b.y - frontMed) + SHOULDER_PLASTIC_THICKNESS, w = w}
+        vw[#vw + 1] = {v = math.abs(b.y - frontMed) + SHOULDER_PROBE_CORRECTION, w = w}
         total = total + w
     end
     table.sort(vw, function(a, b) return a.v < b.v end)
