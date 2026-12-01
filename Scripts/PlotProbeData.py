@@ -9,6 +9,9 @@ When both halves of a piano have been probed (same name, _Lower and _Upper),
 they're drawn side by side as one keyboard with the key fronts lined up, all
 keytops drawn at the shared shoulder length that Generate Both centers on
 middle C, the probed wood shoulders overlaid, and a shoulder profile below.
+Add --single to draw each half at its own value instead (Generate Single
+Side). The Fusion parameters (KeyHeightLower/Upper, ShoulderLengthLower/
+Upper) the run would set are listed on the figure.
 
 Key math is imported from the Fusion add-in (KeytopParametricUpdate.py) so
 the plot always matches what Fusion builds. The middle-C weighting mirrors
@@ -203,7 +206,23 @@ def classify_walls(key_data):
     return groups, defining
 
 
-def draw_keys(ax, halves, x_offsets, shared, colors, label_size):
+def shoulder_lines(ax, halves, x_offsets, shoulders, lw):
+    """Dashed line per half at the ShoulderLength{Lower,Upper} being drawn --
+    one line across the keyboard when both halves get the same value."""
+    vals = {sec: shoulders[sec] for sec in halves}
+    if len(set(round(v, 6) for v in vals.values())) == 1:
+        names = " = ".join(f"ShoulderLength{sec}" for sec in vals)
+        ax.axhline(next(iter(vals.values())), c="k", ls="--", lw=lw,
+                   label=f"{names}: {next(iter(vals.values())):.4f}\"")
+        return
+    for sec, h in halves.items():
+        xs = [p["X"] + x_offsets[sec] for p in h["keys"].values()]
+        if xs:
+            ax.hlines(vals[sec], min(xs) - 0.9, max(xs) + 0.9, colors="k", linestyles="--", lw=lw,
+                      label=f"ShoulderLength{sec}: {vals[sec]:.4f}\"")
+
+
+def draw_keys(ax, halves, x_offsets, shoulders, colors, label_size):
     """Keytop outlines at the shoulder being cut, with every probed point."""
     labelled = set()
 
@@ -248,21 +267,23 @@ def draw_keys(ax, halves, x_offsets, shared, colors, label_size):
                       label=lab(f"Front/tail band split (fixture Y {BAND_SPLIT_Y:g})"))
             ax.hlines(FRONT_LIP_Y - fm, x0, x1, colors="0.5", linestyles=(0, (1, 2)), lw=0.8,
                       label=lab(f"Front lip cutoff (fixture Y {FRONT_LIP_Y:g})"))
+            ax.hlines(0.0, x0, x1, colors=col, linestyles="-", lw=1.2, alpha=0.8, zorder=3,
+                      label=lab(f"{sec} front face: fixture Y {fm:+.4f}\""))
 
         for key, params in h["keys"].items():
             params["key"] = key
-            pts = outline(params, shared, off)
+            pts = outline(params, shoulders[sec], off)
             ax.plot([p[0] for p in pts], [p[1] for p in pts], "-", c="k", lw=0.9, zorder=3)
             ax.text(params["X"] + off, params["front_rel"] + 0.6, str(key), fontsize=label_size,
                     ha="center", va="center", clip_on=True,
                     bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
-    ax.axhline(shared, c="k", ls="--", lw=1, label=f"Keytop shoulder: {shared:.4f}\"")
+    shoulder_lines(ax, halves, x_offsets, shoulders, 1)
     ax.set_ylim(*VIEW_Y)
     ax.set_ylabel("Y from key front (in)")
     ax.grid(True, alpha=0.25)
 
 
-def draw(halves, x_offsets, shared, title, plt):
+def draw(halves, x_offsets, shoulders, title, plt):
     both = len(halves) == 2
     fig = plt.figure(figsize=(18, 14 if both else 11))
     gs = fig.add_gridspec(3 if both else 2, 1, height_ratios=([1, 3.2, 1.4] if both else [2.2, 1.6]))
@@ -272,7 +293,7 @@ def draw(halves, x_offsets, shared, title, plt):
 
     # Overview: whole keyboard, X squeezed so it fits -- shapes are not to scale
     ax = fig.add_subplot(gs[0])
-    draw_keys(ax, halves, x_offsets, shared, colors, 6)
+    draw_keys(ax, halves, x_offsets, shoulders, colors, 6)
     if both:
         ax.set_title("Whole keyboard (not to scale -- see close-up for true shapes)", fontsize=9)
         ax.set_xlabel("Keyboard X (in) -- Lower and Upper placed side by side", fontsize=8)
@@ -287,7 +308,7 @@ def draw(halves, x_offsets, shared, title, plt):
 
         # Close-up at true scale around middle C -- where the halves meet
         close = fig.add_subplot(gs[1])
-        draw_keys(close, halves, x_offsets, shared, colors, 8)
+        draw_keys(close, halves, x_offsets, shoulders, colors, 8)
         close.set_aspect("equal")
         close.set_xlim(bx - CLOSE_KEYS * KEY_SPACING, bx + CLOSE_KEYS * KEY_SPACING)
         close.axvline(bx, c="red", lw=1, alpha=0.6)
@@ -316,8 +337,7 @@ def draw(halves, x_offsets, shared, title, plt):
             if len(halves) == 2 and h["junction"] is not None:
                 prof.hlines(h["junction"], min(xs), max(xs), colors=col, linestyles="-.", lw=1,
                             label=f"{sec} near middle C: {h['junction']:.4f}\"")
-    prof.axhline(shared, c="k", ls="--", lw=1.2,
-                 label=(f"Shared (Generate Both): {shared:.4f}\"" if both else f"Keytop shoulder: {shared:.4f}\""))
+    shoulder_lines(prof, halves, x_offsets, shoulders, 1.2)
     prof.set_ylabel("Shoulder length (in)")
     prof.set_xlabel("Keyboard X (in)")
     prof.grid(True, alpha=0.25)
@@ -336,12 +356,26 @@ def draw(halves, x_offsets, shared, title, plt):
         prof.set_title("Shoulder profile", fontsize=9)
 
     prof.legend(loc="center left", bbox_to_anchor=(1.005, 0.5), fontsize=7)
+    # The Fusion user parameters this run would set
+    lines = ["Fusion parameters:"]
+    for sec, h in halves.items():
+        lines.append(f"  KeyHeight{sec} = {h['key_height']:.4f}\"")
+        lines.append(f"  ShoulderLength{sec} = {shoulders[sec]:.4f}\"")
+    lines.append("Front face Y (median, fixture):")
+    for sec, h in halves.items():
+        lines.append(f"  {sec} = {h['front_med']:+.4f}\"")
+    if len(halves) == 2:
+        lines.append(f"  Lower - Upper = {halves['Lower']['front_med'] - halves['Upper']['front_med']:+.4f}\"")
+    fig.text(0.865, 0.985, "\n".join(lines), ha="left", va="top", fontsize=8, family="monospace",
+             bbox=dict(boxstyle="round,pad=0.4", fc="white", ec="0.7"))
     fig.subplots_adjust(right=0.86)
     return fig
 
 
 def main():
-    lower_csv, upper_csv = pick_runs(sys.argv[1] if len(sys.argv) > 1 else None)
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    single = "--single" in sys.argv[1:]
+    lower_csv, upper_csv = pick_runs(args[0] if args else None)
     halves = {}
     if lower_csv:
         halves["Lower"] = load_half(lower_csv)
@@ -355,21 +389,31 @@ def main():
         x44 = lo[44]["X"] if 44 in lo else 1.75 + 25 * KEY_SPACING
         x45 = up[45]["X"] if 45 in up else 1.75
         x_offsets["Upper"] = x44 + KEY_SPACING - x45
-        shared = (halves["Lower"]["junction"] + halves["Upper"]["junction"]) / 2
-        title = (f"{halves['Lower']['name']} + {halves['Upper']['name']} -- full keyboard, "
-                 f"shared shoulder {shared:.4f}\" centered on middle C")
+        if single:
+            # Each half at its own value, as Generate Single Side sets it
+            shoulders = {sec: h["shoulder"] for sec, h in halves.items()}
+            title = (f"{halves['Lower']['name']} + {halves['Upper']['name']} -- full keyboard, "
+                     f"each half at its own shoulder (Generate Single Side)")
+        else:
+            # Generate Both: one shared value, centered on middle C, in both parameters
+            shared = (halves["Lower"]["junction"] + halves["Upper"]["junction"]) / 2
+            shoulders = {"Lower": shared, "Upper": shared}
+            title = (f"{halves['Lower']['name']} + {halves['Upper']['name']} -- full keyboard, "
+                     f"shared shoulder {shared:.4f}\" centered on middle C (Generate Both)")
     else:
-        h = next(iter(halves.values()))
-        shared = h["shoulder"]
-        title = f"{h['name']} -- shoulder {shared:.4f}\" (other half not probed yet)"
+        sec, h = next(iter(halves.items()))
+        shoulders = {sec: h["shoulder"]}
+        title = f"{h['name']} -- ShoulderLength{sec} {h['shoulder']:.4f}\" (other half not probed yet)"
 
     for sec, h in halves.items():
         print(f"{h['name']}: shoulder {h['shoulder']:.4f}\"  near middle C {h['junction'] or 0:.4f}\"  "
               f"key height {h['key_height']:.4f}\"  ({len(h['keys'])} keys, {len(h['readings'])} shoulder readings)")
-    print(f"Keytop shoulder drawn: {shared:.4f}\"")
+    for sec, h in halves.items():
+        print(f"  KeyHeight{sec} = {h['key_height']:.4f}\"   ShoulderLength{sec} = {shoulders[sec]:.4f}\"   "
+              f"front face Y {h['front_med']:+.4f}\" (fixture)")
 
     import matplotlib.pyplot as plt
-    draw(halves, x_offsets, shared, title, plt)
+    draw(halves, x_offsets, shoulders, title, plt)
     try:
         plt.get_current_fig_manager().window.state("zoomed")
     except Exception:

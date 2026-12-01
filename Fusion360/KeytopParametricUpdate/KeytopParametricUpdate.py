@@ -46,6 +46,15 @@ CONFIG = {
 # Network path to Mach4 Logs folder on CNC machine (BLPCN)
 # The add-in watches this folder for probe completion triggers and exports G-code here
 MACH4_LOGS_DIR = r"\\BLPCNC\Mach4Hobby\Profiles\BLP\Logs"
+# Local testing: a logs_dir.local.txt next to this file holding a folder path
+# redirects everything (triggers, heartbeat, output) there instead of the CNC.
+# Not committed -- delete it to go back to the CNC share.
+_LOCAL_OVERRIDE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs_dir.local.txt")
+if os.path.exists(_LOCAL_OVERRIDE):
+    with open(_LOCAL_OVERRIDE) as _f:
+        _override_dir = _f.read().strip()
+    if _override_dir:
+        MACH4_LOGS_DIR = _override_dir
 # Local watch directory for trigger files (ProbeKeys writes triggers here)
 WATCH_DIR = MACH4_LOGS_DIR
 # Heartbeat file path - written every 5 seconds to indicate add-in is running
@@ -351,15 +360,17 @@ def process_key(key_num, key_data):
     return params
 
 
-def process_section(design, doc, section, csv_path, piano_id, shoulder_override, chamfer_style, edge_chamfer, lip_fillet):
+def process_section(design, doc, section, csv_path, piano_id, shoulder_override, chamfer_style, edge_chamfer, lip_fillet,
+                    params_only=False):
     """Process one section's probe CSV against the shared document: compute
     params, update Fusion, regenerate and export that section's Shaping NC
-    program. Returns (success, dest_file)."""
+    program. Returns (success, dest_file). params_only stops after the
+    parameter update -- no toolpaths, no .tap, existing files untouched."""
     piano_folder = get_piano_folder(piano_id)
     os.makedirs(piano_folder, exist_ok=True)
 
     # Remove old shaping files for this section (files ending in _Upper.tap or _Lower.tap)
-    if os.path.exists(piano_folder):
+    if os.path.exists(piano_folder) and not params_only:
         for file in os.listdir(piano_folder):
             file_lower = file.lower()
             if (section == 'Upper' and file_lower.endswith('_upper.tap')) or \
@@ -378,7 +389,7 @@ def process_section(design, doc, section, csv_path, piano_id, shoulder_override,
 
     # Each section is treated independently - calculate params from this section's data only
     shoulder_length, key_height = calculate_global_params(probe_data)
-    log(f"Calculated {section} section params: ShoulderLength={shoulder_length:.4f}, KeyHeight={key_height:.4f}")
+    log(f"Calculated {section} section params: ShoulderLength{section}={shoulder_length:.4f}, KeyHeight{section}={key_height:.4f}")
 
     # Mach4 can override the measured shoulder length to keep the Upper
     # and Lower halves (probed in separate fixtures) within tolerance of
@@ -421,16 +432,23 @@ def process_section(design, doc, section, csv_path, piano_id, shoulder_override,
     params_list = []
     values_list = []
 
-    # Add global parameters
-    param = user_params.itemByName('ShoulderLength')
-    if param:
-        params_list.append(param)
-        values_list.append(adsk.core.ValueInput.createByString(f"{shoulder_length} in"))
-
-    param = user_params.itemByName('KeyHeight')
-    if param:
-        params_list.append(param)
-        values_list.append(adsk.core.ValueInput.createByString(f"{key_height} in"))
+    # Per-section global parameters: ShoulderLength{section} / KeyHeight{section}
+    # (e.g. KeyHeightLower), so writing one half never changes the other
+    # half's model. Falls back to the old shared ShoulderLength / KeyHeight
+    # only when the document has no per-section parameter.
+    for base, value in (('ShoulderLength', shoulder_length), ('KeyHeight', key_height)):
+        name = f'{base}{section}'
+        param = user_params.itemByName(name)
+        if not param:
+            log(f"Warning: {name} not found in document -- writing shared {base} instead")
+            name = base
+            param = user_params.itemByName(name)
+        if param:
+            params_list.append(param)
+            values_list.append(adsk.core.ValueInput.createByString(f"{value} in"))
+            log(f"{name} = {value:.4f} in")
+        else:
+            log(f"Warning: neither {base}{section} nor {base} found in document")
 
     # Add style parameters (only when explicitly provided in trigger)
     if edge_chamfer is not None:
@@ -472,6 +490,10 @@ def process_section(design, doc, section, csv_path, piano_id, shoulder_override,
     batch_result = design.modifyParameters(params_list, values_list)
     log(f"Batch modifyParameters result: {batch_result}")
     adsk.doEvents()
+
+    if params_only:
+        log("Parameters only -- skipping toolpath generation and G-code export")
+        return bool(batch_result), None
 
     # Switch to Manufacturing workspace for CAM operations
     update_progress("Switching to Manufacturing workspace")
@@ -624,6 +646,7 @@ class ProbeDataHandler(adsk.core.CustomEventHandler):
             edge_chamfer = None
             lip_fillet = None
             shoulder_override = None
+            params_only = False
 
             if args.additionalInfo:
                 try:
@@ -632,6 +655,7 @@ class ProbeDataHandler(adsk.core.CustomEventHandler):
                     edge_chamfer  = input_data.get('edge_chamfer', None)
                     lip_fillet    = input_data.get('lip_fillet',   None)
                     shoulder_override = input_data.get('shoulder_override', None)
+                    params_only = bool(input_data.get('params_only', False))
 
                     def section_for(p_id, p_csv):
                         if p_id.endswith('_Upper') or '_Upper' in p_csv:
@@ -681,7 +705,7 @@ class ProbeDataHandler(adsk.core.CustomEventHandler):
 
                     ok, dest_file = process_section(
                         design, doc, job['section'], job['csv_path'], job['piano_id'],
-                        shoulder_override, chamfer_style, edge_chamfer, lip_fillet)
+                        shoulder_override, chamfer_style, edge_chamfer, lip_fillet, params_only)
 
                     # Log final status with clear marker for FinalKeytopShaping to parse
                     if ok:

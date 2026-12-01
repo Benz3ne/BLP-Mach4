@@ -1,6 +1,10 @@
 Name,Value,Unit,Comment
 ShoulderLength,1.645,in,Shared Upper+Lower value -- see notes
 KeyHeight,0.420,in,Kingsbury Upper trimmed key height (Lower ~0.345); set per section when testing
+ShoulderLengthLower,1.645,in,Per-section shoulder (Generate Both sets both to the same value)
+ShoulderLengthUpper,1.645,in,Per-section shoulder (Generate Both sets both to the same value)
+KeyHeightLower,0.345,in,Kingsbury Lower trimmed key height
+KeyHeightUpper,0.420,in,Kingsbury Upper trimmed key height
 EdgeChamfer,0.0135,in,Medium preset
 LipFillet,0.085,in,Medium preset
 Key1X,1.7500,in,Lower nominal grid (1.75 + 1.7 per key)

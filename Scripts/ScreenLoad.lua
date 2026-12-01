@@ -31,13 +31,13 @@ dofile(_G.ROOT .. "\\ButtonScripts.lua")
 state = {}  -- Used by SyncMPG() for axis_rates and mpg0_inc tracking
 
 -- Maintenance tracking configuration
--- hours = interval between reminders, tip = detailed instructions shown on hover
+-- hours = interval between reminders (168 = weekly, 720 = monthly), tip = shown on hover
 MaintenanceConfig = {
-    {id = "ProbeCalibration", name = "Calibrate Probe XY Offset", hours = 24,
+    {id = "ProbeCalibration", name = "Calibrate Probe XY Offset", hours = 720,
      tip = "Run Probe > Calibrate Probe XY Offset to update T1 tool offsets"},
-    {id = "AirSeparator", name = "Drain Air-Water Separator", hours = 24,
+    {id = "AirSeparator", name = "Drain Air-Water Separator", hours = 168,
      tip = "Open drain valve on air-water separator, drain any accumulated water"},
-    {id = "DesiccantBeads", name = "Check Desiccant Beads", hours = 24,
+    {id = "DesiccantBeads", name = "Check Desiccant Beads", hours = 168,
      tip = "Check color - blue=good, pink=saturated (needs replacement or regeneration)"},
     {id = "SpindleTaper", name = "Clean Spindle Taper", hours = 168,
      tip = "Remove tool, wipe taper with lint-free cloth, check for debris or damage"}
@@ -57,7 +57,7 @@ SigLib = {
         CheckAirPressure()
         SpindleToolDialog()
         InitializeJog()
-        MaintenanceItems()
+        MaintenanceStatusMessage()
     end
 end,
 
@@ -278,92 +278,131 @@ function CheckAirPressure()
     end
 end
 
--- Check maintenance items and show reminder dialog if any are due
--- Sets MaintenanceResult register: 0=no items due, 1=remind later (continue), 2=perform maintenance (stop)
-function _G.MaintenanceItems()
-    -- Default result: no items due (continue)
-    local hResult = mc.mcRegGetHandle(inst, "iRegs0/MaintenanceResult")
-    if hResult ~= 0 then
-        mc.mcRegSetValue(hResult, 0)
+-- ========== MAINTENANCE ==========
+-- No automatic pop-ups: overdue items get one status-bar line at machine
+-- enable, and the btnMaintenance screen button turns amber. Clicking the
+-- button (its Left Up script: MaintenanceDialog()) opens the checklist.
+-- "Last done" times are kept in the profile under [Maintenance].
+
+local maintCache = {time = -1000, due = {}}
+
+-- Overdue items, each {item = cfg, hoursSince = n}. Cached for 60 s so the
+-- PLC can poll it for the button colour without re-reading the profile.
+function MaintenanceDue(force)
+    local clock = os.clock()
+    if not force and clock - maintCache.time < 60 then
+        return maintCache.due
     end
-
-    local status, err = pcall(function()
-        local dueItems = {}
-        local now = os.time()
-
-        -- Check each maintenance item
-        for _, item in ipairs(MaintenanceConfig) do
-            local lastDoneStr = mc.mcProfileGetString(inst, "Maintenance", item.id, "0")
-            local lastDone = tonumber(lastDoneStr) or 0
-            local hoursSince = (now - lastDone) / 3600
-            if hoursSince >= item.hours then
-                table.insert(dueItems, item)
-            end
+    local due, now = {}, os.time()
+    for _, item in ipairs(MaintenanceConfig) do
+        local lastDone = tonumber(mc.mcProfileGetString(inst, "Maintenance", item.id, "0")) or 0
+        local hoursSince = (now - lastDone) / 3600
+        if hoursSince >= item.hours then
+            table.insert(due, {item = item, hoursSince = hoursSince})
         end
+    end
+    maintCache = {time = clock, due = due}
+    return due
+end
 
-        -- No items due, return early (result stays 0)
-        if #dueItems == 0 then return end
+-- One status-bar line listing what's overdue (nothing when all is current)
+function MaintenanceStatusMessage()
+    local ok, err = pcall(function()
+        local due = MaintenanceDue(true)
+        if #due == 0 then return end
+        local names = {}
+        for _, d in ipairs(due) do table.insert(names, d.item.name) end
+        mc.mcCntlSetLastError(inst, "Maintenance due: " .. table.concat(names, ", ") ..
+            " -- click Maintenance to check off")
+    end)
+    if not ok then
+        mc.mcCntlSetLastError(inst, "Maintenance check error: " .. tostring(err))
+    end
+end
 
-        -- Build the dialog
-        local dialog = wx.wxDialog(wx.wxGetApp():GetTopWindow(), wx.wxID_ANY, "Maintenance Due",
-                                   wx.wxDefaultPosition, wx.wxSize(400, 300),
-                                   wx.wxDEFAULT_DIALOG_STYLE)
+local function describeInterval(hours)
+    if hours % 720 == 0 then return hours / 720 == 1 and "monthly" or string.format("every %d months", hours / 720) end
+    if hours % 168 == 0 then return hours / 168 == 1 and "weekly" or string.format("every %d weeks", hours / 168) end
+    if hours % 24 == 0 then return hours / 24 == 1 and "daily" or string.format("every %d days", hours / 24) end
+    return string.format("every %d h", hours)
+end
+
+local function describeAge(hours)
+    if hours < 48 then return string.format("%.0f h", hours) end
+    return string.format("%.0f days", hours / 24)
+end
+
+-- Checklist opened from the Maintenance button: every item, its interval
+-- and when it was last done; tick what you've just done and Save.
+function MaintenanceDialog()
+    local ok, err = pcall(function()
+        local now = os.time()
+        local dialog = wx.wxDialog(wx.wxGetApp():GetTopWindow(), wx.wxID_ANY, "Maintenance",
+                                   wx.wxDefaultPosition, wx.wxDefaultSize, wx.wxDEFAULT_DIALOG_STYLE)
         local panel = wx.wxPanel(dialog, wx.wxID_ANY)
         local sizer = wx.wxBoxSizer(wx.wxVERTICAL)
+        sizer:Add(wx.wxStaticText(panel, wx.wxID_ANY, "Tick the items you have just done, then Save."),
+                  0, wx.wxALL, 10)
 
-        -- Instructions
-        local instrLabel = wx.wxStaticText(panel, wx.wxID_ANY, "Check items when complete:")
-        sizer:Add(instrLabel, 0, wx.wxALL, 10)
-
-        -- Create checkboxes for each due item
-        local checkboxes = {}
-        for i, item in ipairs(dueItems) do
-            local checkbox = wx.wxCheckBox(panel, wx.wxID_ANY, item.name)
+        local rows = {}
+        for _, item in ipairs(MaintenanceConfig) do
+            local lastDone = tonumber(mc.mcProfileGetString(inst, "Maintenance", item.id, "0")) or 0
+            local hoursSince = (now - lastDone) / 3600
+            local status
+            if lastDone == 0 then
+                status = "never recorded -- DUE"
+            elseif hoursSince >= item.hours then
+                status = string.format("last done %s (%s ago) -- OVERDUE by %s",
+                    os.date("%b %d", lastDone), describeAge(hoursSince), describeAge(hoursSince - item.hours))
+            else
+                status = string.format("last done %s -- next due in %s",
+                    os.date("%b %d", lastDone), describeAge(item.hours - hoursSince))
+            end
+            local checkbox = wx.wxCheckBox(panel, wx.wxID_ANY,
+                string.format("%s  (%s)", item.name, describeInterval(item.hours)))
             checkbox:SetToolTip(item.tip)
-            sizer:Add(checkbox, 0, wx.wxLEFT + wx.wxRIGHT + wx.wxBOTTOM, 10)
-            checkboxes[i] = {checkbox = checkbox, item = item}
+            local statusText = wx.wxStaticText(panel, wx.wxID_ANY, "      " .. status)
+            if hoursSince >= item.hours then
+                statusText:SetForegroundColour(wx.wxColour(200, 90, 0))
+            end
+            sizer:Add(checkbox, 0, wx.wxLEFT + wx.wxRIGHT + wx.wxTOP, 10)
+            sizer:Add(statusText, 0, wx.wxLEFT + wx.wxRIGHT, 10)
+            table.insert(rows, {checkbox = checkbox, item = item})
         end
 
-        -- Buttons
         local btnSizer = wx.wxBoxSizer(wx.wxHORIZONTAL)
-        local remindBtn = wx.wxButton(panel, wx.wxID_OK, "Remind Later")
-        local maintBtn = wx.wxButton(panel, wx.wxID_CANCEL, "Perform Maintenance")
-        btnSizer:Add(remindBtn, 0, wx.wxALL, 5)
-        btnSizer:Add(maintBtn, 0, wx.wxALL, 5)
+        btnSizer:Add(wx.wxButton(panel, wx.wxID_OK, "Save"), 0, wx.wxALL, 5)
+        btnSizer:Add(wx.wxButton(panel, wx.wxID_CANCEL, "Cancel"), 0, wx.wxALL, 5)
         sizer:Add(btnSizer, 0, wx.wxALIGN_CENTER + wx.wxALL, 10)
 
         panel:SetSizer(sizer)
         sizer:Fit(dialog)
         dialog:Centre()
 
-        -- Show dialog and process result
-        local result = dialog:ShowModal()
-
-        if result == wx.wxID_OK then
-            -- Remind Later - mark checked items, continue probing
-            for _, entry in ipairs(checkboxes) do
-                if entry.checkbox:GetValue() then
-                    mc.mcProfileWriteString(inst, "Maintenance", entry.item.id, tostring(now))
+        if dialog:ShowModal() == wx.wxID_OK then
+            local done = {}
+            for _, row in ipairs(rows) do
+                if row.checkbox:GetValue() then
+                    mc.mcProfileWriteString(inst, "Maintenance", row.item.id, tostring(now))
+                    table.insert(done, row.item.name)
                 end
             end
             mc.mcProfileFlush(inst)
-            if hResult ~= 0 then
-                mc.mcRegSetValue(hResult, 1)  -- Continue
-            end
-        else
-            -- Perform Maintenance - stop probing
-            if hResult ~= 0 then
-                mc.mcRegSetValue(hResult, 2)  -- Stop
+            local remaining = MaintenanceDue(true)
+            if #done > 0 then
+                mc.mcCntlSetLastError(inst, "Maintenance recorded: " .. table.concat(done, ", ") ..
+                    (#remaining > 0 and string.format(" (%d still due)", #remaining) or " -- all current"))
             end
         end
-
         dialog:Destroy()
     end)
-
-    if not status then
-        mc.mcCntlSetLastError(inst, "MaintenanceItems error: " .. tostring(err))
+    if not ok then
+        mc.mcCntlSetLastError(inst, "Maintenance dialog error: " .. tostring(err))
     end
 end
+
+-- Old name, in case a screen element still calls it
+_G.MaintenanceItems = MaintenanceDialog
 
 -- Surface Map Processing: Applies Z height compensation from probe data to G-code
 -- automated: true = skip dialog, false/nil = show dialog
@@ -1281,9 +1320,6 @@ function CycleStart()
         end
 
         -- Tab numbers already parsed earlier for work offset check
-
-        -- Check maintenance items before starting
-        MaintenanceItems()
 
         if state == mc.MC_STATE_MRUN_MACROH then
             mc.mcCntlCycleStart(inst)
@@ -2326,6 +2362,18 @@ BufferLevelHistoryIndex = 0
 BufferLevelHistoryMax = 50  -- 5 seconds at 100ms intervals
 BufferLevelRegHandle = nil  -- Cached register handle
 UIStates = {
+    -- Maintenance button: amber when anything is overdue. Its Left Up
+    -- script in the Screen Editor should be: MaintenanceDialog()
+    btnMaintenance = {
+        check = function(inst)
+            return #MaintenanceDue() > 0 and "due" or "ok"
+        end,
+        states = {
+            due = {bg = "#FFA500", fg = "#000000", label = "Maintenance\nDue"},
+            ok = {bg = "#4B4B4B", fg = "#FFFFFF", label = "Maintenance"}
+        }
+    },
+
     btnSetCenterX = {
         check = function(inst)
             return mc.mcCntlGetPoundVar(inst, 300) == 0 and "off" or "on"
@@ -3144,10 +3192,7 @@ function InitDialogSystem()
         {"DialogCallbackResult", "Callback result", ""},
         -- Deferred G-code loading (for loading files after macro returns)
         {"DeferredGCodeFile", "File path for deferred loading", ""},
-        {"DeferredGCodeRequest", "Request flag for deferred loading", "0"},
-        -- Maintenance tracking
-        {"MaintenanceRequest", "Request maintenance dialog from macro", "0"},
-        {"MaintenanceResult", "Result: 0=none due, 1=remind later, 2=perform maintenance", "0"}
+        {"DeferredGCodeRequest", "Request flag for deferred loading", "0"}
     }
     local created = 0
     local existing = 0

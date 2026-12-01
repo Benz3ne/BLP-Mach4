@@ -1,35 +1,76 @@
 ProbeScripts = {}
 local wx = wx or require("wx")
 
--- Request maintenance dialog from ScreenLoad via PLC register
--- Returns true to continue, false to stop (user chose to perform maintenance)
-local function RequestMaintenance()
-    local inst = mc.mcGetInstance()
-    local hMaintReq = mc.mcRegGetHandle(inst, "iRegs0/MaintenanceRequest")
-    local hMaintResult = mc.mcRegGetHandle(inst, "iRegs0/MaintenanceResult")
+-- ========== MOTION PAUSE LOG ==========
+-- Probe Keys has been seen to stand completely still for ~1 minute between
+-- side probe points with nothing in the script waiting that long. Every
+-- move and probe stroke below goes through ExecWait, which times the
+-- Mach4 call and, when it takes far longer than its distance and feed
+-- need, appends what was commanded and the machine state to
+-- Logs\MotionPauses.txt. PauseContext (set by the caller) says which key/
+-- side/point it was.
+local PAUSE_LOG = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\MotionPauses.txt"
+local PAUSE_MIN_SECONDS = 5
+ProbeScripts.PauseContext = ""
+ProbeScripts.PauseCount = 0
 
-    if hMaintReq == 0 then return true end
+-- Elapsed seconds since t = {clock, time}: os.clock() for sub-second
+-- resolution (wall time in Windows Lua), os.time() as a whole-second check
+-- in case clock() only counts CPU time while Mach4 waits.
+local function stamp()
+    return {os.clock(), os.time()}
+end
+local function since(t)
+    return math.max(os.clock() - t[1], os.difftime(os.time(), t[2]))
+end
 
-    -- Reset result and set request
-    if hMaintResult ~= 0 then
-        mc.mcRegSetValue(hMaintResult, 0)
+local function machXYZ(inst)
+    return mc.mcAxisGetMachinePos(inst, mc.X_AXIS), mc.mcAxisGetMachinePos(inst, mc.Y_AXIS),
+        mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
+end
+
+function ProbeScripts.LogPause(inst, text)
+    ProbeScripts.PauseCount = ProbeScripts.PauseCount + 1
+    local f = io.open(PAUSE_LOG, "a")
+    if f then
+        f:write(string.format("[%s] %s\n  Context: %s\n\n", os.date("%Y-%m-%d %H:%M:%S"), text,
+            ProbeScripts.PauseContext ~= "" and ProbeScripts.PauseContext or "(none)"))
+        f:close()
     end
-    mc.mcRegSetValue(hMaintReq, 1)
+end
 
-    -- Wait for PLC to process and clear the register
-    -- wxSafeYield allows PLC to run while we wait
-    local timeout = os.clock() + 30  -- 30 second timeout for user interaction
-    while mc.mcRegGetValue(hMaintReq) == 1 and os.clock() < timeout do
-        wx.wxMilliSleep(50)
-        wx.wxSafeYield()
+-- mcCntlGcodeExecuteWait with timing. expectedSeconds: how long the move
+-- should take at worst (distance / feed); a call taking more than
+-- max(5 s, 2x expected + 2 s) is logged.
+function ProbeScripts.ExecWait(inst, gcode, expectedSeconds)
+    local t0 = stamp()
+    local x0, y0, z0 = machXYZ(inst)
+    local rc = mc.mcCntlGcodeExecuteWait(inst, gcode)
+    local dt = since(t0)
+    local limit = math.max(PAUSE_MIN_SECONDS, 2 * (expectedSeconds or 0) + 2)
+    if dt > limit then
+        local x1, y1, z1 = machXYZ(inst)
+        local moved = math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2 + (z1 - z0) ^ 2)
+        local probeSig = mc.mcSignalGetHandle(inst, mc.ISIG_PROBE1)
+        local setterSig = mc.mcSignalGetHandle(inst, mc.ISIG_PROBE)
+        ProbeScripts.LogPause(inst, string.format(
+            "SLOW COMMAND: %.1f s (expected under %.1f s)\n" ..
+            "  G-code:     %s\n" ..
+            "  Start mach: X%.4f Y%.4f Z%.4f\n" ..
+            "  End mach:   X%.4f Y%.4f Z%.4f  (moved %.4f\")\n" ..
+            "  Touch probe input: %d   Height setter input: %d\n" ..
+            "  Machine state: %d   FRO: %d%%   Return code: %s",
+            dt, limit, gcode, x0, y0, z0, x1, y1, z1, moved,
+            mc.mcSignalGetState(probeSig), mc.mcSignalGetState(setterSig),
+            mc.mcCntlGetState(inst), mc.mcCntlGetFRO(inst), tostring(rc)))
+        mc.mcCntlSetLastError(inst, string.format("Machine paused %.0f s -- logged to Logs\\MotionPauses.txt", dt))
     end
+    return rc
+end
 
-    -- Check result: 2 = perform maintenance (stop)
-    if hMaintResult ~= 0 and mc.mcRegGetValue(hMaintResult) == 2 then
-        return false  -- Stop probing
-    end
-
-    return true  -- Continue probing
+local function feedSeconds(distance, feed)
+    if not feed or feed <= 0 then return 0 end
+    return math.abs(distance) / feed * 60
 end
 
 -- Performs a protected move that will retry if it doesn't reach target
@@ -125,7 +166,13 @@ function ProbeScripts.ProtectedMove(inst, moveType, X, Y, Z, feedrate)
         end
 
         gcode = gcode .. string.format(" F%.1f", feed)
-        mc.mcCntlGcodeExecuteWait(inst, gcode)
+        local dist
+        if moveType == "mach" then
+            dist = math.sqrt((targetX - startXMachine) ^ 2 + (targetY - startYMachine) ^ 2 + (targetZ - startZMachine) ^ 2)
+        else
+            dist = math.sqrt((targetX - startXWork) ^ 2 + (targetY - startYWork) ^ 2 + (targetZ - startZWork) ^ 2)
+        end
+        ProbeScripts.ExecWait(inst, gcode, feedSeconds(dist, feed))
 
         -- Check if probe triggered (collision detection)
         local probeHandle = mc.mcSignalGetHandle(inst, mc.ISIG_PROBE1)
@@ -963,10 +1010,13 @@ function ProbeScripts.ProbeXYZ(inst, direction, fastFeed, backoff, slowFeed, max
 
             -- Move to contact position plus extra distance into surface
             local targetPos = contactPos + (dir * pushInDistance)
-            mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G53 G1 %s%.4f F%.1f", axisLetter, targetPos, feedRate))
+            ProbeScripts.LogPause(inst, string.format("PROBE STUCK: unstick attempt %d of %d (push %.3f\") on %s",
+                attempt, maxAttempts, pushInDistance, axisLetter))
+            ProbeScripts.ExecWait(inst, string.format("G90 G53 G1 %s%.4f F%.1f", axisLetter, targetPos, feedRate),
+                feedSeconds(targetPos - mc.mcAxisGetMachinePos(inst, axis), feedRate))
 
             -- Retract ALL THE WAY BACK to original starting position with rapid move
-            mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G53 G0 %s%.4f", axisLetter, axisStartPos))
+            ProbeScripts.ExecWait(inst, string.format("G90 G53 G0 %s%.4f", axisLetter, axisStartPos), 3)
         end
 
         -- Check one final time - if cleared immediately, we're done
@@ -1028,7 +1078,8 @@ function ProbeScripts.ProbeXYZ(inst, direction, fastFeed, backoff, slowFeed, max
     end
 
     -- Fast probe
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G31.1 %s%.4f F%.1f", axisLetter, dir * (maxTravel or 10), fastFeed))
+    ProbeScripts.ExecWait(inst, string.format("G91 G31.1 %s%.4f F%.1f", axisLetter, dir * (maxTravel or 10), fastFeed),
+        feedSeconds(maxTravel or 10, fastFeed))
 
     -- Check if probe triggered
     local probeSig = mc.mcSignalGetHandle(inst, mc.ISIG_PROBE1)
@@ -1039,7 +1090,7 @@ function ProbeScripts.ProbeXYZ(inst, direction, fastFeed, backoff, slowFeed, max
         local firstStrike = mc.mcAxisGetProbePos(inst, axis, 1)  -- Get machine position
         local firstStrikeWork = mc.mcAxisGetProbePos(inst, axis, 0)  -- Get work position
         -- Incremental retract from probe strike
-        mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G1 %s%.4f F50", axisLetter, -dir * backoff))
+        ProbeScripts.ExecWait(inst, string.format("G91 G1 %s%.4f F50", axisLetter, -dir * backoff), feedSeconds(backoff, 50))
 
         -- Check if probe is still triggered after retract (with settle delay) and attempt unstick if needed
         if not isProbeCleared(probeSig) then
@@ -1049,14 +1100,15 @@ function ProbeScripts.ProbeXYZ(inst, direction, fastFeed, backoff, slowFeed, max
             end
             -- After unstick, we're back at axisStartPos - return to backoff position from first strike
             local slowProbeStartPos = firstStrike - (dir * backoff)
-            mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G53 G0 %s%.4f", axisLetter, slowProbeStartPos))
+            ProbeScripts.ExecWait(inst, string.format("G90 G53 G0 %s%.4f", axisLetter, slowProbeStartPos), 3)
         end
 
         -- Store position before slow probe to verify strike occurred
         local posBeforeSlowProbe = mc.mcAxisGetMachinePos(inst, axis)
 
         -- Slow probe
-        mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G31.1 %s%.4f F%.1f", axisLetter, dir * (backoff * 2), slowFeed))
+        ProbeScripts.ExecWait(inst, string.format("G91 G31.1 %s%.4f F%.1f", axisLetter, dir * (backoff * 2), slowFeed),
+            feedSeconds(backoff * 2, slowFeed))
 
         -- Check success by verifying probe position changed (probe triggered at some point)
         -- Don't rely on signal still being latched - probe may have re-seated
@@ -1076,8 +1128,10 @@ function ProbeScripts.ProbeXYZ(inst, direction, fastFeed, backoff, slowFeed, max
     if finalRetract then
         if finalRetract == -1 then
             -- Return to starting position using machine coordinates for all axes
-            mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G53 G0 Z%.4f", startZMachine))
-            mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G53 G1 X%.4f Y%.4f F200", startXMachine, startYMachine))
+            ProbeScripts.ExecWait(inst, string.format("G90 G53 G0 Z%.4f", startZMachine), 3)
+            local cx, cy = mc.mcAxisGetMachinePos(inst, mc.X_AXIS), mc.mcAxisGetMachinePos(inst, mc.Y_AXIS)
+            ProbeScripts.ExecWait(inst, string.format("G90 G53 G1 X%.4f Y%.4f F200", startXMachine, startYMachine),
+                feedSeconds(math.sqrt((cx - startXMachine) ^ 2 + (cy - startYMachine) ^ 2), 200))
 
             -- Check if probe is still triggered after retract (with settle delay) and attempt unstick if needed
             if not isProbeCleared(probeSig) then
@@ -1094,7 +1148,7 @@ function ProbeScripts.ProbeXYZ(inst, direction, fastFeed, backoff, slowFeed, max
             local tgt = math.min(mc.mcAxisGetSoftlimitMax(inst, axis) - 0.05,
                         math.max(mc.mcAxisGetSoftlimitMin(inst, axis) + 0.05, pos - dir * finalRetract))
 
-            mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G1 %s%.4f F100", axisLetter, tgt - pos))
+            ProbeScripts.ExecWait(inst, string.format("G91 G1 %s%.4f F100", axisLetter, tgt - pos), feedSeconds(tgt - pos, 100))
 
             -- Check if probe is still triggered after retract (with settle delay) and attempt unstick if needed
             if not isProbeCleared(probeSig) then
@@ -1674,7 +1728,6 @@ end
 
 
 function ProbeScripts.ProbeZ(inst)
-    if not RequestMaintenance() then return end
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 
     -- Build dialog
@@ -1717,7 +1770,6 @@ end
 
 
 function ProbeScripts.ProbeXY(inst)
-    if not RequestMaintenance() then return end
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 
     -- Build dialog
@@ -1879,7 +1931,6 @@ end
 
 
 function ProbeScripts.ProbeOutsideCenter(inst)
-    if not RequestMaintenance() then return end
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 
     -- Build dialog
@@ -2036,7 +2087,6 @@ end
 
 
 function ProbeScripts.ProbeInsideCenter(inst)
-    if not RequestMaintenance() then return end
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 
     -- Build dialog
@@ -2167,7 +2217,6 @@ end
 
 
 function ProbeScripts.FindAngle(inst)
-    if not RequestMaintenance() then return end
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 
     local lastTraverseDistance = mc.mcProfileGetDouble(inst, "ProbeFindAngle", "traverseDistance", 1.0)
@@ -2629,7 +2678,6 @@ end
 
 -- Probe Tool Position - Measures pull stud position and saves to tool table
 function ProbeScripts.ProbeToolPosition(inst)
-    if not RequestMaintenance() then return end
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
     if not ProbeScripts.CheckG68Rotation(inst) then return end
 
@@ -3151,7 +3199,7 @@ function ProbeScripts.JunctionShoulderFromCSV(csvPath)
 end
 
 -- Key height straight from a ProbeKeys CSV: median of the direction-5 (Z)
--- readings, exactly what the Fusion add-in sets as KeyHeight.
+-- readings, exactly what the Fusion add-in sets as KeyHeightLower/Upper.
 function ProbeScripts.KeyHeightFromCSV(csvPath)
     if not csvPath then return nil end
     local f = io.open(csvPath, "r")
@@ -3293,9 +3341,9 @@ end
 -- half within tolerance, or a custom value), and which half/halves to
 -- regenerate. "Both halves" sends ONE dual-section trigger: Fusion processes
 -- Lower then Upper back to back in a single pass, each with its own probe
--- data (key params, KeyHeight) and the same shoulder/style. They can't be
--- generated in literally one toolpath pass because KeyHeight is a single
--- document parameter that differs between the halves.
+-- data. Each half writes its own Fusion parameters (Key{N}*, KeyHeightLower/
+-- Upper, ShoulderLengthLower/Upper), so one half never changes the other's
+-- model; Generate Both puts the same shoulder value in both.
 --
 -- contextPianoName: the piano folder just used in Generate Shaping Files -- required;
 -- its same-named sibling is looked up directly, no fallback/generic mode.
@@ -3470,7 +3518,8 @@ function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, 
             if both then
                 -- One trigger, both halves: Fusion runs process_section() for
                 -- Lower then Upper in a single event, each setting its own key
-                -- params and KeyHeight before generating/posting its program.
+                -- params, KeyHeight<Section> and ShoulderLength<Section> before
+                -- generating/posting its program.
                 triggerData = string.format(
                     '{"dual_section": true, "shoulder_override": %.6f%s, "sections": [' ..
                     '{"csv_path": "%s", "piano_id": "%s"}, {"csv_path": "%s", "piano_id": "%s"}]}',
@@ -3581,6 +3630,30 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local leftSurfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
     if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 200) then return false end
 
+    -- ========== FIXTURE ID (if it has one) ==========
+    -- Same ID holes and decoding as ProbeKeys. A new fixture has no holes
+    -- yet: every position reads as surface, the check bits fail, and the
+    -- registration is simply logged without an ID -- no prompt.
+    local ID_HOLE_DEPTH_THRESHOLD = -0.05
+    local fixtureIDBits = {}
+    for i = 1, 10 do
+        if not ProbeScripts.ProtectedMove(inst, "work", 0, 1.0 + (i - 1) * 0.5, nil, 200) then return false end
+        local holeZ = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        fixtureIDBits[i] = ((holeZ - calibrationOffsets["-Z"]) < ID_HOLE_DEPTH_THRESHOLD) and 1 or 0
+    end
+    local fixtureID = nil
+    if fixtureIDBits[9] == 0 and fixtureIDBits[10] == 1 then
+        fixtureID = 0
+        for i = 1, 8 do
+            fixtureID = fixtureID + fixtureIDBits[i] * (2 ^ (i - 1))
+        end
+        fixtureID = math.floor(fixtureID)
+        mc.mcCntlSetLastError(inst, string.format("Fixture ID: %d", fixtureID))
+    else
+        mc.mcCntlSetLastError(inst, "No fixture ID holes -- registering without an ID")
+    end
+    if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 200) then return false end
+
     -- ========== RIGHT BORE ==========
 
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
@@ -3627,7 +3700,7 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local originMachineX = mc.mcAxisGetMachinePos(inst, mc.X_AXIS) - mc.mcAxisGetPos(inst, mc.X_AXIS)
     local originMachineY = mc.mcAxisGetMachinePos(inst, mc.Y_AXIS) - mc.mcAxisGetPos(inst, mc.Y_AXIS)
     local originMachineZ = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS) - mc.mcAxisGetPos(inst, mc.Z_AXIS)
-    ProbeScripts.LogFixtureOrigin(inst, "RegisterFixtureBores", nil, originMachineX, originMachineY, originMachineZ)
+    ProbeScripts.LogFixtureOrigin(inst, "RegisterFixtureBores", fixtureID, originMachineX, originMachineY, originMachineZ)
 
     mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", angleDegrees))
 
@@ -3646,6 +3719,9 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local reportFile = io.open(reportPath, "w")
     if reportFile then
         reportFile:write(string.format("[%s] ===== RegisterFixtureBores =====\n", os.date("%Y-%m-%d %H:%M:%S")))
+        if fixtureID then
+            reportFile:write(string.format("Fixture ID: %d\n", fixtureID))
+        end
         reportFile:write(string.format("Left bore:  X%.4f Y%.4f  diameter X%.4f Y%.4f  surfaceZ=%.4f\n",
             leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, leftSurfaceZ))
         reportFile:write(string.format("Right bore: X%.4f Y%.4f  diameter X%.4f Y%.4f  surfaceZ=%.4f\n",
@@ -3660,24 +3736,29 @@ function ProbeScripts.RegisterFixtureBores(inst)
         mc.mcCntlSetLastError(inst, "Fixture registration logged to " .. reportPath)
     end
 
+    local idNote = fixtureID
+        and string.format("G55 is now set from the bores for fixture ID %d.", fixtureID)
+        or ("G55 is now set from the bores. The fixture has no ID yet -- cut the " ..
+            "ID holes and any other registration features now, before running " ..
+            "ProbeKeys on it for the first time.")
     wx.wxMessageBox(string.format(
-        "Fixture bore registration complete.\n\n" ..
+        "Fixture bore registration complete%s.\n\n" ..
         "Left bore:  X%.4f Y%.4f  diameter X%.4f\" Y%.4f\"  surfaceZ=%.4f\"\n" ..
         "Right bore: X%.4f Y%.4f  diameter X%.4f\" Y%.4f\"  surfaceZ=%.4f\"\n\n" ..
         "Bore separation: %.4f\" (nominal %.1f\", error %+.4f\")\n" ..
         "G68 rotation applied: %.4f degrees\n" ..
         "Z origin set at midpoint (split %+.4f\")\n" ..
         "X origin split by %+.4f\" to center the separation error\n\n" ..
-        "G55 is now set from the bores. The fixture has no ID yet -- cut the " ..
-        "ID holes and any other registration features now, before running " ..
-        "ProbeKeys on it for the first time.\n\n" ..
+        "%s\n\n" ..
         "Full results logged to:\n%s",
+        fixtureID and string.format(" -- fixture ID %d", fixtureID) or "",
         leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, leftSurfaceZ,
         rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ,
         rightBoreCenterX, BORE_SEPARATION, separationError,
         angleDegrees,
         -halfZError,
         -halfSeparationError,
+        idNote,
         reportPath),
         "Fixture Registered", wx.wxOK + wx.wxICON_INFORMATION)
 
@@ -3691,6 +3772,8 @@ end
 function ProbeScripts.ProbeKeys(inst)
     -- Check probe deployment
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
+    ProbeScripts.PauseCount = 0
+    ProbeScripts.PauseContext = ""
 
     -- Check front vacuum is on (OUTPUT6)
     local vacFrontHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)
@@ -3952,8 +4035,10 @@ function ProbeScripts.ProbeKeys(inst)
             if not ProbeScripts.ProtectedMove(inst, "work", nil, Y_POSITIONS[1], nil, 200) then return false end
         end
 
+        local sideName = direction == 1 and "left" or "right"
         local xMeasurements = {}
         for i, yPos in ipairs(Y_POSITIONS) do
+            ProbeScripts.PauseContext = string.format("Probe Keys %s: key %d %s side, Y%.2f", pianoName or "", pianoKey, sideName, yPos)
             if i > 1 then
                 if not ProbeScripts.ProtectedMove(inst, "work", xPosition, yPos, nil) then return false end
             end
@@ -3984,6 +4069,7 @@ function ProbeScripts.ProbeKeys(inst)
 
         if frontDistance > LINEARITY_THRESHOLD then
             for _, yPos in ipairs(Y_POSITIONS_EXTRA_FRONT) do
+                ProbeScripts.PauseContext = string.format("Probe Keys %s: key %d %s side, extra front Y%.2f", pianoName or "", pianoKey, sideName, yPos)
                 if not ProbeScripts.ProtectedMove(inst, "work", xPosition, yPos, nil) then return false end
 
                 local xEdge = ProbeScripts.Probe(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
@@ -4014,6 +4100,7 @@ function ProbeScripts.ProbeKeys(inst)
 
         if backDistance > LINEARITY_THRESHOLD then
             for _, yPos in ipairs(Y_POSITIONS_EXTRA_BACK) do
+                ProbeScripts.PauseContext = string.format("Probe Keys %s: key %d %s side, extra back Y%.2f", pianoName or "", pianoKey, sideName, yPos)
                 if not ProbeScripts.ProtectedMove(inst, "work", xPosition, yPos, nil) then return false end
 
                 local xEdge = ProbeScripts.Probe(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
@@ -4073,8 +4160,8 @@ function ProbeScripts.ProbeKeys(inst)
         writeBatchToCSV(csvFile, results)
         csvFile:close()
 
+        ProbeScripts.PauseContext = ""
         if shoulderInfo and shoulderInfo.accessible then
-            local sideName = direction == 1 and "left" or "right"
             writeReport(string.format("Key %d: %s side shoulder accessible (clearance: %.4f)", pianoKey, sideName, shoulderInfo.clearance))
         end
 
@@ -4608,6 +4695,10 @@ function ProbeScripts.ProbeKeys(inst)
 
     mc.mcCntlSetLastError(inst, string.format("ProbeKeys %s half completed successfully", keyHalfName))
     writeReport(string.format("===== ProbeKeys %s Half Completed Successfully =====", keyHalfName))
+    if ProbeScripts.PauseCount > 0 then
+        writeReport(string.format("Motion pauses/stuck probe events this run: %d -- details in Logs\\MotionPauses.txt",
+            ProbeScripts.PauseCount))
+    end
     -- NOTE: reportFile stays open here -- placement validation and the shoulder
     -- length estimate below still need to write to it. It's closed at the very
     -- end of this function instead.
@@ -4710,7 +4801,7 @@ function ProbeScripts.ProbeKeys(inst)
         writeReport(string.format("Largest per-key angle: %.2f deg (key %d, limit %.2f)", maxKeyAngle, maxKeyAngleKey, KEY_ANGLE_LIMIT))
     end
 
-    -- ShoulderLength estimate -- same calculation the Fusion add-in uses
+    -- ShoulderLength<Section> estimate -- same calculation the Fusion add-in uses
     -- (ProbeScripts.CalcShoulderLength / shoulder_back_y in KeytopParametricUpdate.py).
     local shoulderLengthEst = nil
     local shoulderEstLabel = "insufficient data"
@@ -4986,7 +5077,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
              options = {"Top and Front", "Top Only"},
              columns = 1, default = 0},
             {type = "number", key = "removalDepth", label = "Removal Depth (inches)",
-             default = 0.08, persist = false, min = 0.001, max = 0.25,
+             default = 0.07, persist = false, min = 0.001, max = 0.25,
              validateMsg = "Must be between 0.001-0.25"}
         }},
         {type = "section", label = "Additional Top Only", children = {
@@ -6570,7 +6661,6 @@ end
 -- UI dialog for surface grid probing
 -- Requires T1 (probe) to be active
 function ProbeScripts.ProbeSurfaceGridDialog(inst)
-    if not RequestMaintenance() then return end
     -- Check probe deployment first (same as other probe scripts)
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 

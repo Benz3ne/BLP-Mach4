@@ -17,3 +17,6 @@ Logs/FUSION_HEARTBEAT.txt
 
 # Claude Code memory
 .claude/
+
+# Local Fusion add-in test redirect (see KeytopParametricUpdate.py)
+logs_dir.local.txt

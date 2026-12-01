@@ -32,13 +32,6 @@ function PLC(inst)
         ProcessDialogRequest()
     end
 
-    -- Check for maintenance request (from ProbeScripts macros)
-    local hMaintReq = mc.mcRegGetHandle(inst, "iRegs0/MaintenanceRequest")
-    if hMaintReq ~= 0 and mc.mcRegGetValue(hMaintReq) == 1 then
-        MaintenanceItems()  -- This sets MaintenanceResult
-        mc.mcRegSetValue(hMaintReq, 0)  -- Clear AFTER dialog is done
-    end
-
     --  Cycle time label update
     if (machEnabled == 1) then
         local cycletime = mc.mcCntlGetRunTime(inst, time)
