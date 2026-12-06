@@ -1,1 +1,0 @@
-{"csv_path": "\\\\BLPCNC\\Mach4Hobby\\Profiles\\BLP\\Logs\\New_Kingsbury_84727_Lower\\New_Kingsbury_84727_Lower.csv", "piano_id": "New_Kingsbury_84727_Lower", "avg_z": 0.338480}

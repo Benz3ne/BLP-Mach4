@@ -1,0 +1,156 @@
+09:32:49 - === STARTING PROCESSING: New_Kingsbury_84727_Upper ===
+09:32:49 - [PROGRESS] Starting - Received trigger for New_Kingsbury_84727_Upper
+09:32:49 - [PROGRESS] Parsing CSV - \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.csv
+09:32:49 - Parsing CSV: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.csv
+09:32:49 - Found data for 26 keys
+09:32:49 - Shoulder from 31 readings (median, 0 outlier(s) dropped)
+09:32:49 - Calculated Upper section params: ShoulderLengthUpper=1.5983, KeyHeightUpper=0.3860
+09:32:50 - Shoulder override applied: 1.6231 (measured 1.5983)
+09:32:50 - Processing 26 white keys in Upper section
+09:32:50 - Calculated parameters for 26 keys
+09:32:50 - [PROGRESS] Switching to Design workspace
+09:32:51 - Switching to Design workspace...
+09:32:52 - Switched to Design workspace
+09:32:53 - [PROGRESS] Updating parameters - Building batch update for 26 keys
+09:32:53 - Using batch modifyParameters API for efficient updates
+09:32:53 - ShoulderLengthUpper = 1.6231 in
+09:32:53 - KeyHeightUpper = 0.3860 in
+09:32:53 - Style: EdgeChamfer = 0.0135 in
+09:32:53 - Style: LipFillet = 0.085 in
+09:32:53 - Built batch update with 117 parameters
+09:32:54 - [PROGRESS] Updating parameters - Applying 117 params + geometry rebuild
+09:33:00 - Batch modifyParameters result: True
+09:33:00 - [PROGRESS] Switching to Manufacturing workspace
+09:33:00 - Switching to Manufacturing workspace...
+09:33:03 - Switched to Manufacturing workspace
+09:33:03 - [PROGRESS] Generating toolpaths - 1 setups for Upper
+09:33:03 - Starting toolpath generation for 1 setups: ['Upper Shaping']
+09:33:17 - [PROGRESS] Generating toolpaths - 10s elapsed
+09:33:27 - [PROGRESS] Generating toolpaths - 21s elapsed
+09:33:39 - [PROGRESS] Generating toolpaths - 31s elapsed
+09:33:49 - [PROGRESS] Generating toolpaths - 43s elapsed
+09:33:59 - [PROGRESS] Generating toolpaths - 53s elapsed
+09:34:09 - [PROGRESS] Generating toolpaths - 63s elapsed
+09:34:20 - [PROGRESS] Generating toolpaths - 74s elapsed
+09:34:30 - [PROGRESS] Generating toolpaths - 84s elapsed
+09:34:40 - [PROGRESS] Generating toolpaths - 94s elapsed
+09:34:50 - [PROGRESS] Generating toolpaths - 104s elapsed
+09:35:00 - [PROGRESS] Generating toolpaths - 114s elapsed
+09:35:07 - Still generating toolpaths... 121 seconds elapsed
+09:35:11 - [PROGRESS] Generating toolpaths - 125s elapsed
+09:35:18 - Toolpath generation complete
+09:35:18 - [PROGRESS] Exporting G-code
+09:35:18 - Starting G-code export...
+09:35:18 - Found 2 NC programs
+09:35:19 - Exporting NC program: 'Upper Shaping'
+09:35:20 -   Post process completed
+09:35:20 - Looking for exported file: C:\Users\BLP CNC\Downloads\Upper Shaping.tap
+09:35:20 - Moving to \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.tap
+09:35:22 - File moved successfully
+09:35:22 - === PROCESSING COMPLETE: SUCCESS ===
+09:35:23 - Output file: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.tap
+09:35:42 - === STARTING PROCESSING: New_Kingsbury_84727_Upper ===
+09:35:42 - [PROGRESS] Starting - Received trigger for New_Kingsbury_84727_Upper
+09:35:42 - Removed old file: New_Kingsbury_84727_Upper.tap
+09:35:43 - [PROGRESS] Parsing CSV - \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.csv
+09:35:43 - Parsing CSV: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.csv
+09:35:43 - Found data for 26 keys
+09:35:43 - Shoulder from 31 readings (median, 0 outlier(s) dropped)
+09:35:43 - Calculated Upper section params: ShoulderLengthUpper=1.5983, KeyHeightUpper=0.3860
+09:35:43 - Shoulder override applied: 1.6231 (measured 1.5983)
+09:35:43 - Processing 26 white keys in Upper section
+09:35:44 - Calculated parameters for 26 keys
+09:35:44 - [PROGRESS] Switching to Design workspace
+09:35:44 - Switching to Design workspace...
+09:35:46 - Switched to Design workspace
+09:35:46 - [PROGRESS] Updating parameters - Building batch update for 26 keys
+09:35:46 - Using batch modifyParameters API for efficient updates
+09:35:46 - ShoulderLengthUpper = 1.6231 in
+09:35:46 - KeyHeightUpper = 0.3860 in
+09:35:46 - Style: EdgeChamfer = 0.0135 in
+09:35:46 - Style: LipFillet = 0.085 in
+09:35:47 - Built batch update with 117 parameters
+09:35:47 - [PROGRESS] Updating parameters - Applying 117 params + geometry rebuild
+09:35:52 - Batch modifyParameters result: True
+09:35:53 - [PROGRESS] Switching to Manufacturing workspace
+09:35:53 - Switching to Manufacturing workspace...
+09:36:01 - Switched to Manufacturing workspace
+09:36:02 - [PROGRESS] Generating toolpaths - 1 setups for Upper
+09:36:02 - Starting toolpath generation for 1 setups: ['Upper Shaping']
+09:36:15 - [PROGRESS] Generating toolpaths - 10s elapsed
+09:36:25 - [PROGRESS] Generating toolpaths - 21s elapsed
+09:36:36 - [PROGRESS] Generating toolpaths - 31s elapsed
+09:36:46 - [PROGRESS] Generating toolpaths - 42s elapsed
+09:36:57 - [PROGRESS] Generating toolpaths - 52s elapsed
+09:37:05 - Still generating toolpaths... 61 seconds elapsed
+09:37:08 - [PROGRESS] Generating toolpaths - 63s elapsed
+09:37:18 - [PROGRESS] Generating toolpaths - 74s elapsed
+09:37:29 - [PROGRESS] Generating toolpaths - 85s elapsed
+09:37:35 - Still generating toolpaths... 91 seconds elapsed
+09:37:39 - [PROGRESS] Generating toolpaths - 95s elapsed
+09:37:49 - [PROGRESS] Generating toolpaths - 105s elapsed
+09:38:03 - [PROGRESS] Generating toolpaths - 116s elapsed
+09:38:12 - [PROGRESS] Generating toolpaths - 127s elapsed
+09:38:12 - Toolpath generation complete
+09:38:12 - [PROGRESS] Exporting G-code
+09:38:12 - Starting G-code export...
+09:38:12 - Found 2 NC programs
+09:38:12 - Exporting NC program: 'Upper Shaping'
+09:38:13 -   Post process completed
+09:38:14 - Looking for exported file: C:\Users\BLP CNC\Downloads\Upper Shaping.tap
+09:38:14 - Moving to \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.tap
+09:38:16 - File moved successfully
+09:38:16 - === PROCESSING COMPLETE: SUCCESS ===
+09:38:16 - Output file: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.tap
+11:51:58 - === STARTING PROCESSING: New_Kingsbury_84727_Upper ===
+11:51:58 - [PROGRESS] Starting - Received trigger for New_Kingsbury_84727_Upper
+11:51:58 - Removed old file: New_Kingsbury_84727_Upper.tap
+11:51:58 - [PROGRESS] Parsing CSV - \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.csv
+11:51:58 - Parsing CSV: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.csv
+11:51:58 - Found data for 26 keys
+11:51:58 - Shoulder from 31 readings (median, 0 outlier(s) dropped)
+11:51:58 - Calculated Upper section params: ShoulderLength=1.5983, KeyHeight=0.3860
+11:51:58 - Shoulder override applied: 1.6231 (measured 1.5983)
+11:51:59 - Processing 26 white keys in Upper section
+11:51:59 - Calculated parameters for 26 keys
+11:51:59 - [PROGRESS] Switching to Design workspace
+11:51:59 - Switching to Design workspace...
+11:52:00 - Switched to Design workspace
+11:52:01 - [PROGRESS] Updating parameters - Building batch update for 26 keys
+11:52:01 - Using batch modifyParameters API for efficient updates
+11:52:01 - ShoulderLength = 1.6231 in
+11:52:01 - KeyHeight = 0.3860 in
+11:52:01 - Style: EdgeChamfer = 0.0135 in
+11:52:01 - Style: LipFillet = 0.085 in
+11:52:01 - Built batch update with 117 parameters
+11:52:01 - [PROGRESS] Updating parameters - Applying 117 params + geometry rebuild
+11:52:17 - Batch modifyParameters result: True
+11:52:17 - [PROGRESS] Switching to Manufacturing workspace
+11:52:17 - Switching to Manufacturing workspace...
+11:52:20 - Switched to Manufacturing workspace
+11:52:20 - [PROGRESS] Generating toolpaths - 1 setups for Upper
+11:52:20 - Starting toolpath generation for 1 setups: ['Upper Shaping']
+11:52:32 - [PROGRESS] Generating toolpaths - 10s elapsed
+11:52:43 - [PROGRESS] Generating toolpaths - 21s elapsed
+11:52:53 - [PROGRESS] Generating toolpaths - 31s elapsed
+11:52:53 - Still generating toolpaths... 31 seconds elapsed
+11:53:03 - [PROGRESS] Generating toolpaths - 41s elapsed
+11:53:13 - [PROGRESS] Generating toolpaths - 51s elapsed
+11:53:23 - [PROGRESS] Generating toolpaths - 61s elapsed
+11:53:34 - [PROGRESS] Generating toolpaths - 72s elapsed
+11:53:44 - [PROGRESS] Generating toolpaths - 82s elapsed
+11:53:54 - [PROGRESS] Generating toolpaths - 92s elapsed
+11:54:04 - [PROGRESS] Generating toolpaths - 102s elapsed
+11:54:14 - [PROGRESS] Generating toolpaths - 112s elapsed
+11:54:23 - Still generating toolpaths... 121 seconds elapsed
+11:54:23 - Toolpath generation complete
+11:54:23 - [PROGRESS] Exporting G-code
+11:54:23 - Starting G-code export...
+11:54:23 - Found 2 NC programs
+11:54:23 - Exporting NC program: 'Upper Shaping'
+11:54:24 -   Post process completed
+11:54:24 - Looking for exported file: C:\Users\BLP CNC\Downloads\Upper Shaping.tap
+11:54:24 - Moving to \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.tap
+11:54:25 - File moved successfully
+11:54:25 - === PROCESSING COMPLETE: SUCCESS ===
+11:54:25 - Output file: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Upper\New_Kingsbury_84727_Upper.tap
