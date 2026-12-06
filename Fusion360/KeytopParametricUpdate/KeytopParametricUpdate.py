@@ -389,7 +389,7 @@ def process_section(design, doc, section, csv_path, piano_id, shoulder_override,
 
     # Each section is treated independently - calculate params from this section's data only
     shoulder_length, key_height = calculate_global_params(probe_data)
-    log(f"Calculated {section} section params: ShoulderLength{section}={shoulder_length:.4f}, KeyHeight{section}={key_height:.4f}")
+    log(f"Calculated {section} section params: ShoulderLength={shoulder_length:.4f}, KeyHeight={key_height:.4f}")
 
     # Mach4 can override the measured shoulder length to keep the Upper
     # and Lower halves (probed in separate fixtures) within tolerance of
@@ -432,23 +432,18 @@ def process_section(design, doc, section, csv_path, piano_id, shoulder_override,
     params_list = []
     values_list = []
 
-    # Per-section global parameters: ShoulderLength{section} / KeyHeight{section}
-    # (e.g. KeyHeightLower), so writing one half never changes the other
-    # half's model. Falls back to the old shared ShoulderLength / KeyHeight
-    # only when the document has no per-section parameter.
-    for base, value in (('ShoulderLength', shoulder_length), ('KeyHeight', key_height)):
-        name = f'{base}{section}'
+    # One ShoulderLength and one KeyHeight for the whole document, set from
+    # the half being generated. Lower and Upper are generated one at a time
+    # (each its own Generate File in Mach4), so each run sets these for the
+    # half it is about to post.
+    for name, value in (('ShoulderLength', shoulder_length), ('KeyHeight', key_height)):
         param = user_params.itemByName(name)
-        if not param:
-            log(f"Warning: {name} not found in document -- writing shared {base} instead")
-            name = base
-            param = user_params.itemByName(name)
         if param:
             params_list.append(param)
             values_list.append(adsk.core.ValueInput.createByString(f"{value} in"))
             log(f"{name} = {value:.4f} in")
         else:
-            log(f"Warning: neither {base}{section} nor {base} found in document")
+            log(f"Warning: {name} not found in document")
 
     # Add style parameters (only when explicitly provided in trigger)
     if edge_chamfer is not None:

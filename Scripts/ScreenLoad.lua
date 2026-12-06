@@ -160,9 +160,9 @@ function RememberPosition()
 end
 
 function ReturnToPosition()
-    local x = tonumber(mc.mcProfileGetString(inst, "SavedPositions.default", "MachineX", ""))
-    local y = tonumber(mc.mcProfileGetString(inst, "SavedPositions.default", "MachineY", ""))
-    local z = tonumber(mc.mcProfileGetString(inst, "SavedPositions.default", "MachineZ", ""))
+    local x = tonumber((mc.mcProfileGetString(inst, "SavedPositions.default", "MachineX", "")))
+    local y = tonumber((mc.mcProfileGetString(inst, "SavedPositions.default", "MachineY", "")))
+    local z = tonumber((mc.mcProfileGetString(inst, "SavedPositions.default", "MachineZ", "")))
     if not x or not y or not z then
         wx.wxMessageBox("Position not found.\n\nSave a position first.", "Position Not Found", wx.wxOK + wx.wxICON_WARNING)
         return false
@@ -295,7 +295,7 @@ function MaintenanceDue(force)
     end
     local due, now = {}, os.time()
     for _, item in ipairs(MaintenanceConfig) do
-        local lastDone = tonumber(mc.mcProfileGetString(inst, "Maintenance", item.id, "0")) or 0
+        local lastDone = tonumber((mc.mcProfileGetString(inst, "Maintenance", item.id, "0"))) or 0
         local hoursSince = (now - lastDone) / 3600
         if hoursSince >= item.hours then
             table.insert(due, {item = item, hoursSince = hoursSince})
@@ -346,7 +346,7 @@ function MaintenanceDialog()
 
         local rows = {}
         for _, item in ipairs(MaintenanceConfig) do
-            local lastDone = tonumber(mc.mcProfileGetString(inst, "Maintenance", item.id, "0")) or 0
+            local lastDone = tonumber((mc.mcProfileGetString(inst, "Maintenance", item.id, "0"))) or 0
             local hoursSince = (now - lastDone) / 3600
             local status
             if lastDone == 0 then
@@ -3622,8 +3622,16 @@ function ShowDialogScreen(inst)
         if field.type == "instructions" then
             local text = wx.wxStaticText(panel, wx.wxID_ANY, field.text)
             local font = text:GetFont()
-            font:SetPointSize(font:GetPointSize() - 1)
+            -- bold = true: full-size bold callout; color = {r, g, b}: text colour
+            if field.bold then
+                font:SetWeight(wx.wxFONTWEIGHT_BOLD)
+            else
+                font:SetPointSize(font:GetPointSize() - 1)
+            end
             text:SetFont(font)
+            if type(field.color) == "table" then
+                text:SetForegroundColour(wx.wxColour(field.color[1], field.color[2], field.color[3]))
+            end
             if dialogWidth then text:Wrap(dialogWidth - 40) end  -- Wrap text to fit dialog with margins
             if field.tooltip then text:SetToolTip(field.tooltip) end
             sizer:Add(text, 0, wx.wxALL + wx.wxEXPAND, 10)

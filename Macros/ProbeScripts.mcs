@@ -3323,235 +3323,12 @@ end
 
 -- Finds the same-named opposite-section sibling, e.g. "Steinway_123456_Upper"
 -- pairs with "Steinway_123456_Lower". Used for the informational delta check
--- in ProbeKeys and to pre-select ShoulderLengthTool's suggested pairing -- no
+-- in ProbeKeys and for Generate File's shared shoulder -- no
 -- correction logic here.
 function ProbeScripts.FindShoulderSibling(make, serial, mySection)
     local otherSection = (mySection == "Upper") and "Lower" or "Upper"
     return ProbeScripts.ReadShoulderInfo(string.format("%s_%s_%s", make, serial, otherSection))
 end
-
--- Manual, on-demand tool for setting one shared shoulder length across a
--- piano's Upper and Lower halves (probed independently in separate
--- fixtures, so their measured shoulders can drift apart even though both
--- halves' toolpaths live in one shared Fusion document). ProbeKeys only ever
--- points here with an informational suggestion -- it sends no correction.
---
--- Presents both halves side by side (auto-paired by matching same-named
--- _Upper/_Lower folders), a resolution mode (average, match the already-cut
--- half within tolerance, or a custom value), and which half/halves to
--- regenerate. "Both halves" sends ONE dual-section trigger: Fusion processes
--- Lower then Upper back to back in a single pass, each with its own probe
--- data. Each half writes its own Fusion parameters (Key{N}*, KeyHeightLower/
--- Upper, ShoulderLengthLower/Upper), so one half never changes the other's
--- model; Generate Both puts the same shoulder value in both.
---
--- contextPianoName: the piano folder just used in Generate Shaping Files -- required;
--- its same-named sibling is looked up directly, no fallback/generic mode.
--- styleOverride (optional): {chamfer_style, edge_chamfer, lip_fillet} chosen
--- in Generate Shaping Files. Regenerating both applies it to both (style parameters are
--- shared by the whole document); regenerating one applies it only when that
--- one is contextPianoName.
--- preferBoth (optional): preselect "Both halves" even when one half is
--- already cut (the confirmation still warns about the cut half).
-function ProbeScripts.ShoulderLengthTool(inst, contextPianoName, styleOverride, preferBoth)
-    local SHOULDER_LENGTH_LIMIT = 0.015
-
-    local function toNetworkPath(p)
-        return (p:gsub("C:\\Mach4Hobby", "\\\\BLPCNC\\Mach4Hobby"):gsub("\\", "\\\\"))
-    end
-    local function styleJSON()
-        return string.format(', "chamfer_style": "%s", "edge_chamfer": %.6f, "lip_fillet": %.6f',
-            styleOverride.chamfer_style, styleOverride.edge_chamfer, styleOverride.lip_fillet)
-    end
-    local function describe(info)
-        local si = info.shoulderInfo
-        local detail = ""
-        if si then
-            detail = string.format("   (%s of %d readings%s)", si.method, si.n,
-                si.dropped > 0 and string.format(", %d outlier(s) dropped", si.dropped) or "")
-        end
-        return string.format("Near middle C: %.4f\"%s\nWhole half: %.4f\"%s%s",
-            info.junction, info.junctionFallback and "  (too few readings near middle C -- using whole half)" or "",
-            info.value, detail, info.shaped and "   [CUT]" or "")
-    end
-
-    local mySection = contextPianoName and sectionOf(contextPianoName)
-    local siblingName = mySection and siblingFolderName(contextPianoName)
-    if not siblingName then
-        wx.wxMessageBox(
-            "Could not determine an Upper/Lower sibling for \"" .. tostring(contextPianoName) .. "\".",
-            "Generate Both", wx.wxOK + wx.wxICON_INFORMATION)
-        return
-    end
-
-    while true do
-        local myInfo = ProbeScripts.ReadShoulderInfo(contextPianoName)
-        local sibInfo = ProbeScripts.ReadShoulderInfo(siblingName)
-        if not myInfo or not myInfo.value or not sibInfo or not sibInfo.value then
-            wx.wxMessageBox(string.format(
-                "No matching sibling with a shoulder length estimate found.\n\n%s: %s\n%s: %s\n\n" ..
-                "Probe the other half first, then use Generate Shaping Files > Generate Both again.",
-                contextPianoName, (myInfo and myInfo.value) and "OK" or "missing estimate",
-                siblingName, (sibInfo and sibInfo.value) and "OK" or "missing estimate"),
-                "Generate Both", wx.wxOK + wx.wxICON_INFORMATION)
-            return
-        end
-
-        local lowerInfo = (mySection == "Lower") and myInfo or sibInfo
-        local upperInfo = (mySection == "Upper") and myInfo or sibInfo
-        -- One continuous shoulder for both halves, centered where the sets
-        -- meet: the average of each half's middle-C-weighted value.
-        local diff = lowerInfo.junction - upperInfo.junction
-        local avgValue = (lowerInfo.junction + upperInfo.junction) / 2
-
-        -- Default "which half was cut" to whichever one Final Shaping has
-        -- already run on, if only one of them has -- and in that case default
-        -- the resolution to matching it, and regenerate only the uncut half.
-        local defaultCutHalf = 0
-        if upperInfo.shaped and not lowerInfo.shaped then defaultCutHalf = 1 end
-        local oneCut = (lowerInfo.shaped ~= upperInfo.shaped)
-        local defaultResolution = oneCut and 1 or 0
-        local defaultTarget = 0
-        if oneCut and not preferBoth then defaultTarget = lowerInfo.shaped and 2 or 1 end
-
-        local junctionText = string.format(
-            "Where the sets meet at middle C: Lower %.4f\" / Upper %.4f\" (difference %.4f\")\n" ..
-            "Shared shoulder centered on middle C: %.4f\"",
-            lowerInfo.junction, upperInfo.junction, math.abs(diff), avgValue)
-        if math.abs(diff) > SHOULDER_LENGTH_LIMIT then
-            junctionText = junctionText .. string.format(
-                "\n\nWARNING: the two sets don't meet at middle C (more than %.3f\" apart). A shared\n" ..
-                "shoulder leaves the keys on each side of middle C about %.4f\" off their own shoulders.",
-                SHOULDER_LENGTH_LIMIT, math.abs(diff) / 2)
-        end
-
-        local fields = {
-            {type = "instructions", text = junctionText},
-            {type = "section", label = lowerInfo.folder, children = {
-                {type = "instructions", text = describe(lowerInfo)},
-            }},
-            {type = "section", label = upperInfo.folder, children = {
-                {type = "instructions", text = describe(upperInfo)},
-            }},
-            {type = "separator"},
-            {type = "radio", key = "resolution", label = "Resolution",
-             options = {
-                 "Centered on middle C (recommended)",
-                 string.format("Match already-cut half (up to %.3f\" adjustment)", SHOULDER_LENGTH_LIMIT),
-                 "Custom value",
-             },
-             columns = 1, default = defaultResolution, persist = false},
-            {type = "radio", key = "cutHalf", label = "Which half was already cut? -- used only for \"Match already-cut half\"",
-             options = {"Lower", "Upper"}, columns = 2, default = defaultCutHalf, persist = false},
-            {type = "number", key = "customValue", label = "Custom value (in) -- used only for \"Custom value\"",
-             default = tonumber(string.format("%.4f", avgValue)), persist = false},
-            {type = "separator"},
-            {type = "radio", key = "regenTarget", label = "Regenerate",
-             options = {"Both halves (one Fusion pass)", "Lower only", "Upper only"},
-             columns = 1, default = defaultTarget, persist = false},
-        }
-
-        local params = ProbeScripts.ShowDialog(inst, "Generate Both -- Shared Shoulder Length", fields, "ShoulderLengthTool",
-            {width = 560, buttonLabels = {ok = "Generate", cancel = "Done"}})
-        if not params then return end  -- Done, or dialog closed
-
-        local resolvedValue
-        if params.resolution == 1 then
-            -- Match the already-cut half, but never push the uncut half's
-            -- target further than the tolerance limit from what was actually
-            -- measured on it.
-            -- Compared at middle C, where a mismatch shows most.
-            local cutIsLower = (params.cutHalf == 0)
-            local cutValue = cutIsLower and lowerInfo.junction or upperInfo.junction
-            local uncutValue = cutIsLower and upperInfo.junction or lowerInfo.junction
-            resolvedValue = math.max(uncutValue - SHOULDER_LENGTH_LIMIT,
-                             math.min(uncutValue + SHOULDER_LENGTH_LIMIT, cutValue))
-        elseif params.resolution == 2 then
-            resolvedValue = params.customValue
-        else
-            resolvedValue = avgValue
-        end
-
-        local targets
-        if params.regenTarget == 1 then
-            targets = {lowerInfo}
-        elseif params.regenTarget == 2 then
-            targets = {upperInfo}
-        else
-            targets = {lowerInfo, upperInfo}
-        end
-        local both = (#targets == 2)
-
-        local cutWarning = ""
-        for _, t in ipairs(targets) do
-            if t.shaped then
-                cutWarning = cutWarning .. string.format(
-                    "\n\nWARNING: %s is already marked as cut (Final Shaping has run). Regenerating\n" ..
-                    "it will NOT match the physical part unless you intend to re-cut it.", t.folder)
-            end
-        end
-
-        local targetNames = both and string.format("BOTH halves (%s, then %s)", lowerInfo.folder, upperInfo.folder)
-            or targets[1].folder
-        local styleNote = ""
-        if styleOverride and (both or targets[1].folder == contextPianoName) then
-            styleNote = string.format("\nStyle: %s, edge chamfer %.4f\", lip fillet %.4f\"",
-                styleOverride.chamfer_style, styleOverride.edge_chamfer, styleOverride.lip_fillet)
-        end
-
-        local confirmMsg = string.format(
-            "Near middle C:  %s %.4f\"   %s %.4f\"\n\nRegenerate %s using shoulder %.4f\"?%s%s",
-            lowerInfo.folder, lowerInfo.junction, upperInfo.folder, upperInfo.junction,
-            targetNames, resolvedValue, styleNote, cutWarning)
-
-        local confirmResult = wx.wxMessageBox(confirmMsg, "Confirm Regeneration", wx.wxYES_NO + wx.wxICON_QUESTION)
-        local fusionReady = false
-        if confirmResult == wx.wxYES then
-            local send
-            send, fusionReady = ProbeScripts.ConfirmFusionReady()
-            if not send then confirmResult = wx.wxNO end
-        end
-        if confirmResult == wx.wxYES then
-            local triggerPath = SHOULDER_LOGS_DIR .. "\\PROBE_COMPLETE_" .. targets[1].folder .. ".txt"
-            local triggerData
-
-            if both then
-                -- One trigger, both halves: Fusion runs process_section() for
-                -- Lower then Upper in a single event, each setting its own key
-                -- params, KeyHeight<Section> and ShoulderLength<Section> before
-                -- generating/posting its program.
-                triggerData = string.format(
-                    '{"dual_section": true, "shoulder_override": %.6f%s, "sections": [' ..
-                    '{"csv_path": "%s", "piano_id": "%s"}, {"csv_path": "%s", "piano_id": "%s"}]}',
-                    resolvedValue, styleOverride and styleJSON() or "",
-                    toNetworkPath(lowerInfo.csvPath), lowerInfo.folder,
-                    toNetworkPath(upperInfo.csvPath), upperInfo.folder)
-            else
-                local t = targets[1]
-                local extraStyle = (styleOverride and t.folder == contextPianoName) and styleJSON() or ""
-                triggerData = string.format('{"csv_path": "%s", "piano_id": "%s", "shoulder_override": %.6f%s}',
-                    toNetworkPath(t.csvPath), t.folder, resolvedValue, extraStyle)
-            end
-
-            local f = io.open(triggerPath, "w")
-            if f then
-                f:write(triggerData)
-                f:close()
-                mc.mcCntlSetLastError(inst, string.format("Shoulder %.4f\" sent to Fusion for %s", resolvedValue, targetNames))
-                wx.wxMessageBox(string.format(
-                    "Sent to Fusion: %s with shoulder %.4f\".\n\n%s%s",
-                    targetNames, resolvedValue,
-                    both and "Fusion does Lower first, then Upper, in one pass -- about twice the usual time.\n\n" or "",
-                    ProbeScripts.GenerationNote(fusionReady)),
-                    "Generation Started", wx.wxOK + wx.wxICON_INFORMATION)
-            else
-                wx.wxMessageBox("Failed to write trigger file for " .. targets[1].folder, "Trigger Error", wx.wxOK + wx.wxICON_ERROR)
-            end
-        end
-        -- Loop back so the operator can regenerate the other half too, or pick Done.
-    end
-end
-
 
 -- Registers G55 X/Y/Z and the G68 rotation from the two alignment bores
 -- only -- no fixture ID holes, no key probing. For bringing up a brand new
@@ -3767,7 +3544,7 @@ end
 
 
 -- Probes the keyset and records it (CSV + report) only. Shaping files are
--- generated separately, from Generate Shaping Files, once both halves are probed and a
+-- generated separately, from Generate File, once both halves are probed and a
 -- shared shoulder length/style has been chosen.
 function ProbeScripts.ProbeKeys(inst)
     -- Check probe deployment
@@ -4844,7 +4621,7 @@ function ProbeScripts.ProbeKeys(inst)
     -- so their shoulder lengths can drift apart even though both halves'
     -- toolpaths live in one shared Fusion document. This is just a heads-up --
     -- no correction is applied or sent here. Reconciling the two is entirely
-    -- manual, via the Shoulder Length Tool (Generate Shaping Files screen).
+    -- done in Generate File (shared middle-C shoulder by default).
     local SHOULDER_LENGTH_LIMIT = 0.015
     if shoulderLengthEst then
         local siblingInfo = ProbeScripts.FindShoulderSibling(params.make, params.serial, keyHalfName)
@@ -4857,8 +4634,8 @@ function ProbeScripts.ProbeKeys(inst)
                     string.format(
                         "Shoulder length differs from %s by %.4f\" (this half %.4f\", other half %.4f\"),\n" ..
                         "at or over the %.3f\" guideline.\n\n" ..
-                        "Consider using \"Generate Both\" in Generate Shaping Files\n" ..
-                        "to review and optionally reconcile the two halves.",
+                        "Generate File uses one shared shoulder (centered on middle C) by default,\n" ..
+                        "so both halves get the same value. It shows both halves' values before sending.",
                         siblingInfo.folder, shoulderDiff, shoulderLengthEst, siblingInfo.value, SHOULDER_LENGTH_LIMIT),
                     "Shoulder Length Suggestion", wx.wxOK + wx.wxICON_INFORMATION)
             end
@@ -4927,7 +4704,7 @@ function ProbeScripts.ProbeKeys(inst)
                 "A validation report has been saved to:\n" ..
                 "  %s\n\n" ..
                 "The probe data has been recorded. If any of these need fixing, re-seat the\n" ..
-                "flagged keys and re-run Probe Keys before running Generate Shaping Files.",
+                "flagged keys and re-run Probe Keys before running Generate File.",
                 validationReportPath)
             wx.wxMessageBox(msg, "Placement Validation", wx.wxOK + wx.wxICON_WARNING)
         else
@@ -4944,13 +4721,13 @@ function ProbeScripts.ProbeKeys(inst)
         end
     end
 
-    writeReport("Probe data recorded -- use Generate Shaping Files to build the shaping file")
+    writeReport("Probe data recorded -- use Generate File to build the shaping file")
     local slStr = shoulderLengthEst and string.format("  |  ShoulderLength=%s", shoulderEstLabel) or ""
     if #validationErrors > 0 then
-        mc.mcCntlSetLastError(inst, string.format("ProbeKeys complete - data recorded (%d warning(s)); use Generate Shaping Files%s",
+        mc.mcCntlSetLastError(inst, string.format("ProbeKeys complete - data recorded (%d warning(s)); use Generate File%s",
             #validationErrors, slStr))
     else
-        mc.mcCntlSetLastError(inst, string.format("ProbeKeys complete - data recorded; use Generate Shaping Files%s", slStr))
+        mc.mcCntlSetLastError(inst, string.format("ProbeKeys complete - data recorded; use Generate File%s", slStr))
     end
 
     reportFile:close()
@@ -5894,6 +5671,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
         local diffs = {}
         local zValues = {}
+        local xValues = {}
         local numMeasured = 0
 
         for i, xPos in ipairs(keyProbeXPositions) do
@@ -5910,6 +5688,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
                     numMeasured = numMeasured + 1
                     table.insert(diffs, diff)
                     table.insert(zValues, measuredZ)
+                    table.insert(xValues, xPos)
                     writeReport(string.format("  Point %d (X%.2f Y%.2f): measured Z=%.4f  diff=%+.4f", i, xPos, KEY_PROBE_Y, measuredZ, diff))
                 else
                     writeReport(string.format("WARNING: Probe failed at Z-validation point %d (X%.2f Y%.2f)", i, xPos, KEY_PROBE_Y))
@@ -5945,36 +5724,80 @@ function ProbeScripts.FinalKeytopShaping(inst)
                     avgDiff, Z_VALIDATION_TOLERANCE))
             end
 
-            -- Always offer the datum shift as an editable field -- even when
-            -- in tolerance -- led by the suggested value, so the operator sees
-            -- the exact number and can override it before anything moves.
-            -- Positive = keytops measure high, so Z0 is raised by this amount.
-            writeReport(string.format("Suggested datum shift: %+.4f\"", avgDiff))
+            -- Informational: the datum is NOT changed unless the operator
+            -- types a shift in. The shift field always opens at 0.
+            -- Positive shift = Z0 raised (whole toolpath moves up).
+            writeReport(string.format("Average difference (possible datum shift): %+.4f\" -- default is no Z change", avgDiff))
+
+            local pointLines = {}
+            for idx, z in ipairs(zValues) do
+                local flag = math.abs(diffs[idx]) > Z_VALIDATION_TOLERANCE and "   <-- outside tolerance" or ""
+                table.insert(pointLines, string.format("   X%6.2f   measured %.4f\"   diff %+.4f\"%s",
+                    xValues[idx], z, diffs[idx], flag))
+            end
+            local spread = maxDiff - minDiff
+            local absAvg = math.abs(avgDiff)
+            local higher = avgDiff >= 0
+
+            local verdict
+            if inTolerance then
+                verdict = string.format("PASSED -- the keytops are within +/-%.3f\" of where the Fusion model expects them.",
+                    Z_VALIDATION_TOLERANCE)
+            else
+                verdict = string.format("OUT OF TOLERANCE -- on average the keytops are %.4f\" %s than the Fusion\n" ..
+                    "model expects (tolerance +/-%.3f\"). Check the keytop material and the fixture seating\n" ..
+                    "before cutting.", absAvg, higher and "HIGHER" or "LOWER", Z_VALIDATION_TOLERANCE)
+            end
+
+            local spreadNote = ""
+            if spread > Z_VALIDATION_TOLERANCE then
+                spreadNote = string.format("\nThe points differ from each other by %.4f\" -- a shift can't fix that; it moves\n" ..
+                    "every point by the same amount. Check for a tilted or unevenly seated keyboard.\n", spread)
+            end
+
             local zFields = {
+                {type = "instructions", bold = true,
+                 color = inTolerance and {0, 110, 0} or {190, 0, 0},
+                 text = "Z HEIGHT CHECK: " .. verdict},
                 {type = "instructions", text = string.format(
-                    "Suggested datum shift: %+.4f\"\n" ..
-                    "(keytops measure %s than expected -- the whole toolpath moves %s by this amount)\n\n" ..
-                    "%s  Tolerance is +/-%.3f\".\n\n" ..
-                    "Expected (KeyHeightZ %.4f + %.2f material): %.4f\"\n" ..
-                    "Average measured: %.4f\"  (diff %+.4f\")\n" ..
-                    "Max: %.4f\"  (diff %+.4f\")\n" ..
-                    "Min: %.4f\"  (diff %+.4f\")\n\n" ..
-                    "Edit the shift below if needed, then Apply Shift. Skip leaves the datum as probed.",
-                    avgDiff,
-                    avgDiff >= 0 and "higher" or "lower", avgDiff >= 0 and "up" or "down",
-                    inTolerance and "Keytop material Z passed validation." or "Keytop material Z is OUT OF TOLERANCE.",
-                    Z_VALIDATION_TOLERANCE,
-                    keyHeightZ, KEYTOP_MATERIAL_THICKNESS, expectedZ,
-                    expectedZ + avgDiff, avgDiff, maxZ, maxDiff, minZ, minDiff)},
-                {type = "number", key = "datumShift", label = "Datum shift to apply (in)",
-                 default = tonumber(string.format("%.4f", avgDiff)), persist = false,
-                 tooltip = "Defaults to the suggested shift (measured average difference). Positive raises Z0."},
+                    "Expected keytop top surface: %.4f\"\n" ..
+                    "   = key height %.4f\" (median of the probed keys, from %s)\n" ..
+                    "   + %.2f\" keytop material\n\n" ..
+                    "Measured just now (%d points):\n%s\n\n" ..
+                    "Average difference: %+.4f\"  (%s than expected)\n" ..
+                    "Highest point %+.4f\",  lowest point %+.4f\",  spread %.4f\"\n%s",
+                    expectedZ, keyHeightZ, heightSourceFolder, KEYTOP_MATERIAL_THICKNESS,
+                    numMeasured, table.concat(pointLines, "\n"),
+                    avgDiff, higher and "higher" or "lower", maxDiff, minDiff, spread, spreadNote)},
+                {type = "separator"},
+                {type = "instructions", bold = true, text =
+                    "DEFAULT: leave the shift at 0 and press Continue (no Z change)."},
+                {type = "instructions", text = string.format(
+                    "No Z change (0): the cut follows the Fusion model's heights exactly. The finished keytops\n" ..
+                    "come out at the designed height; the cutter just takes off about %.4f\" %s plastic\n" ..
+                    "than planned.\n\n" ..
+                    "Entering a shift moves the WHOLE toolpath up (+) or down (-) by that amount. Entering\n" ..
+                    "%+.4f\" would keep the planned cut depth, but the finished keytops would end up %.4f\"\n" ..
+                    "%s than the model. Use it only when troubleshooting a known Z error.",
+                    absAvg, higher and "MORE" or "LESS",
+                    avgDiff, absAvg, higher and "higher" or "lower")},
+                {type = "number", key = "datumShift",
+                 label = string.format("Datum shift (in) -- 0 = no change (default); average diff was %+.4f", avgDiff),
+                 default = 0, persist = false,
+                 tooltip = "Leave at 0 for normal use. Positive raises Z0 (toolpath moves up), negative lowers it."},
             }
 
             local zParams = ProbeScripts.ShowDialog(inst,
-                inTolerance and "Z Height Validation Passed" or "Z Height Out of Tolerance",
+                inTolerance and "Z Height Check -- Passed" or "Z Height Check -- OUT OF TOLERANCE",
                 zFields, "FinalKeytopShapingZValidation",
-                {width = 480, buttonLabels = {ok = "Apply Shift", cancel = "Skip"}})
+                {width = 620, buttonLabels = {ok = "Continue", cancel = "Cancel Shaping"}})
+
+            if not zParams then
+                mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+                writeReport("Final Shaping cancelled at the Z height check")
+                mc.mcCntlSetLastError(inst, "Final Keytop Shaping cancelled at the Z height check")
+                return false
+            end
 
             if zParams and zParams.datumShift and zParams.datumShift ~= 0 then
                 -- Shift the whole Z work offset so the average keytop surface reads as
@@ -5984,7 +5807,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
                 mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZ - zParams.datumShift)
                 writeReport(string.format("Datum shifted by %+.4f\" per user confirmation", -zParams.datumShift))
             else
-                writeReport("User skipped datum shift -- continuing with original datum")
+                writeReport("No Z change (default) -- continuing with the probed datum")
             end
         end
     end
@@ -6275,15 +6098,16 @@ function ProbeScripts.ApplyStyle(inst)
         return
     end
 
+    local SHOULDER_MATCH_LIMIT = 0.015
+
     local fields = {
-        {type = "instructions",
-         text = "Select probe data and finish style.\n" ..
-                "Generate Single Side: builds the shaping file for the selected half only.\n" ..
-                "Generate Both: sets one shared shoulder length, then builds both halves."},
+        {type = "instructions", bold = true, color = {0, 70, 160},
+         text = "NORMAL USE -- pick the probe data and finish style, leave everything else on its default.\n" ..
+                "This builds ONE half (the probe data you pick). Run Generate File again for the other half."},
         {type = "choice", key = "pianoSelection", label = "Probe Data",
          options = pianoOptions,
          default = 0,
-         tooltip = "Select which probed piano data to generate a shaping file from"},
+         tooltip = "Which half to build: the shaping file is generated for this probe data only"},
         {type = "separator"},
         {type = "radio", key = "edgeType", label = "Edge Type",
          options = {"Chamfer", "Roundover (Coming Soon)"},
@@ -6298,11 +6122,31 @@ function ProbeScripts.ApplyStyle(inst)
              styleOption("Heavy", PRESETS[2]),
          },
          columns = 1, default = 1},
+        {type = "separator"},
+        {type = "instructions", bold = true,
+         text = "Shoulder Length -- leave on the first option (DEFAULT). The others are for troubleshooting."},
+        -- persist = false: always reopens on the default, never on a
+        -- troubleshooting choice left over from last time.
+        {type = "radio", key = "shoulderMode", label = "Shoulder Length",
+         options = {
+             "DEFAULT  --  Shared shoulder, centered on middle C (uses both halves' probe data)",
+             "Troubleshooting  --  This half's own measured shoulder only",
+             string.format("Troubleshooting  --  Match the already-cut other half (max %.3f\" change)", SHOULDER_MATCH_LIMIT),
+             "Troubleshooting  --  Custom value (enter below)",
+         },
+         columns = 1, default = 0, persist = false,
+         tooltip = "Normal use: the DEFAULT shared shoulder, so Lower and Upper meet at middle C"},
+        {type = "number", key = "customShoulder",
+         label = "Custom shoulder length (in) -- used ONLY with \"Custom value\"",
+         default = 0, persist = false},
+        {type = "instructions",
+         text = "Key height is always this half's own value (median of its probed keys). The next screen\n" ..
+                "shows the exact shoulder and key height before anything is sent to Fusion."},
     }
 
     -- "ApplyStyle" stays as the profile section so saved selections carry over.
-    local params = ProbeScripts.ShowDialog(inst, "Generate Shaping Files", fields, "ApplyStyle",
-        {width = 520, buttonLabels = {ok = "Generate Single Side", cancel = "Cancel", alt = "Generate Both"}})
+    local params = ProbeScripts.ShowDialog(inst, "Generate File", fields, "ApplyStyle",
+        {width = 640, buttonLabels = {ok = "Generate File", cancel = "Cancel"}})
     if not params then return end
 
     local selectedIdx  = (params.pianoSelection or 0) + 1
@@ -6315,43 +6159,111 @@ function ProbeScripts.ApplyStyle(inst)
     local styleLabels   = {"Light", "Medium", "Heavy"}
     local styleLabel    = styleLabels[(params.finishStyle or 1) + 1] or "Medium"
 
-    -- "Generate Single Side" builds the selected half's shaping file with this
-    -- style. "Generate Both" carries the style into the shared-shoulder
-    -- screen (Both preselected), so the style and one shoulder length go out
-    -- together in a single Fusion pass after the operator confirms the value.
-    if params.dialogButton == "alt" then
-        ProbeScripts.ShoulderLengthTool(inst, pianoName, {
-            chamfer_style = chamferStyle,
-            edge_chamfer  = preset.edge_chamfer,
-            lip_fillet    = preset.lip_fillet,
-        }, true)
+    -- ===== Shoulder length for this half =====
+    -- One ShoulderLength and one KeyHeight go to Fusion per run; Lower and
+    -- Upper are generated one at a time, each with its own Generate File.
+    local mode = params.shoulderMode or 0
+    local mine = ProbeScripts.ReadShoulderInfo(pianoName)
+    if not mine or not mine.value then
+        wx.wxMessageBox("Could not read a shoulder length for " .. pianoName .. ".\n\n" ..
+            "Check that its probe report and CSV are in the Logs folder.",
+            "Generate File", wx.wxOK + wx.wxICON_ERROR)
         return
     end
-
-    -- Single side: if the other half of this piano has been probed, show both
-    -- shoulder values -- this side is generated with its own measured value,
-    -- so a mismatch would otherwise go unnoticed. Over the 0.015" guideline,
-    -- ask before going ahead.
-    local siblingHint = ""
+    local mySection = sectionOf(pianoName)
     local sibName = siblingFolderName(pianoName)
-    local mine = ProbeScripts.ReadShoulderInfo(pianoName)
     local sib = sibName and ProbeScripts.ReadShoulderInfo(sibName)
-    if mine and mine.value and sib and sib.value then
-        local d = math.abs(mine.value - sib.value)
-        siblingHint = string.format("\n\nOther half %s exists: shoulder %.4f\" vs this half %.4f\" (difference %.4f\").",
-            sibName, sib.value, mine.value, d)
-        if d > 0.015 then
+    if sib and not sib.value then sib = nil end
+
+    local shoulder, shoulderHow
+    local notes = {}
+
+    if mode == 0 then
+        if sib then
+            local lowerJ = (mySection == "Lower") and mine.junction or sib.junction
+            local upperJ = (mySection == "Upper") and mine.junction or sib.junction
+            shoulder = (lowerJ + upperJ) / 2
+            shoulderHow = string.format("DEFAULT shared shoulder, centered on middle C\n" ..
+                "      (Lower %.4f\" and Upper %.4f\" near middle C, averaged)", lowerJ, upperJ)
+            local d = math.abs(lowerJ - upperJ)
+            if d > SHOULDER_MATCH_LIMIT then
+                table.insert(notes, string.format(
+                    "WARNING: the halves differ by %.4f\" at middle C (guideline %.3f\"). The shared value\n" ..
+                    "leaves the keys either side of middle C about %.4f\" off their own shoulders --\n" ..
+                    "check those keys with calipers if this is unexpected.", d, SHOULDER_MATCH_LIMIT, d / 2))
+            end
+            if sib.shaped then
+                table.insert(notes, string.format(
+                    "NOTE: %s is already cut. If it was cut with a different shoulder, use\n" ..
+                    "\"Match the already-cut other half\" instead.", sibName))
+            end
+        else
+            -- Other half not probed yet: nothing to share with. Use this
+            -- half's middle-C value (what the shared value is built from).
             local r = wx.wxMessageBox(string.format(
-                "The other half of this piano has been probed:\n\n" ..
-                "  %s: shoulder %.4f\"\n  %s: shoulder %.4f\"\n  Difference: %.4f\" (guideline 0.015\")\n\n" ..
-                "Generate Single Side uses this half's own %.4f\", so the two halves won't match.\n" ..
-                "Generate Both sets one shared shoulder length for both.\n\n" ..
-                "Generate this side anyway?",
-                pianoName, mine.value, sibName, sib.value, d, mine.value),
-                "Other Half Exists", wx.wxYES_NO + wx.wxICON_WARNING)
+                "The other half (%s) hasn't been probed yet, so there is no shared\n" ..
+                "shoulder to use.\n\n" ..
+                "Recommended: probe the other half first, then Generate File for each half.\n\n" ..
+                "Generate %s now with its own middle-C shoulder (%.4f\")?\n" ..
+                "If you do, generate the other half later with \"Match the already-cut other half\".",
+                tostring(sibName), pianoName, mine.junction),
+                "Other Half Not Probed", wx.wxYES_NO + wx.wxICON_WARNING)
             if r ~= wx.wxYES then return end
+            shoulder = mine.junction
+            shoulderHow = "This half only, near middle C (other half not probed yet)"
         end
+    elseif mode == 1 then
+        shoulder = mine.value
+        shoulderHow = "TROUBLESHOOTING: this half's own measured shoulder (whole half)"
+    elseif mode == 2 then
+        if not sib then
+            wx.wxMessageBox(string.format("The other half (%s) has no probe data, so there is nothing to match.",
+                tostring(sibName)), "Generate File", wx.wxOK + wx.wxICON_ERROR)
+            return
+        end
+        shoulder = math.max(mine.junction - SHOULDER_MATCH_LIMIT,
+                    math.min(mine.junction + SHOULDER_MATCH_LIMIT, sib.junction))
+        shoulderHow = string.format("TROUBLESHOOTING: match %s (%.4f\" near middle C),\n" ..
+            "      limited to %.3f\" from this half's own %.4f\"", sibName, sib.junction, SHOULDER_MATCH_LIMIT, mine.junction)
+        if not sib.shaped then
+            table.insert(notes, string.format("NOTE: %s isn't marked as cut yet.", sibName))
+        end
+    else
+        shoulder = params.customShoulder or 0
+        if shoulder < 1.0 or shoulder > 2.5 then
+            wx.wxMessageBox(string.format(
+                "Custom shoulder length %.4f\" doesn't look right (expected roughly 1.0\" - 2.5\").\n\n" ..
+                "Enter the value in the Custom shoulder length box.", shoulder),
+                "Generate File", wx.wxOK + wx.wxICON_ERROR)
+            return
+        end
+        shoulderHow = "TROUBLESHOOTING: custom value"
     end
+
+    if mine.shaped then
+        table.insert(notes, string.format(
+            "WARNING: %s is already marked as cut (Final Shaping has run on it).\n" ..
+            "A new file won't match the part unless you intend to re-cut it.", pianoName))
+    end
+
+    local keyHeight = ProbeScripts.KeyHeightFromCSV(csvPathLocal)
+    local styleText = (chamferStyle == "roundover")
+        and string.format("Roundover, %s (lip fillet %.3f\")", styleLabel, preset.lip_fillet)
+        or string.format("Chamfer, %s (edge chamfer %.4f\", lip fillet %.3f\")", styleLabel, preset.edge_chamfer, preset.lip_fillet)
+
+    local confirm = wx.wxMessageBox(string.format(
+        "Generate the shaping file for:\n   %s\n\n" ..
+        "   Shoulder length : %.4f\"\n      %s\n" ..
+        "   Key height      : %s  (median of this half's probed keys)\n" ..
+        "   Finish          : %s\n%s\n" ..
+        "Send to Fusion?",
+        pianoName, shoulder, shoulderHow,
+        keyHeight and string.format("%.4f\"", keyHeight) or "from probe data",
+        styleText,
+        #notes > 0 and ("\n" .. table.concat(notes, "\n\n") .. "\n") or ""),
+        "Confirm Generate File",
+        wx.wxYES_NO + ((#notes > 0) and wx.wxICON_WARNING or wx.wxICON_QUESTION))
+    if confirm ~= wx.wxYES then return end
 
     local send, fusionReady = ProbeScripts.ConfirmFusionReady()
     if not send then return end
@@ -6359,29 +6271,26 @@ function ProbeScripts.ApplyStyle(inst)
     local csvPathNetwork = csvPathLocal:gsub("C:\\Mach4Hobby", "\\\\BLPCNC\\Mach4Hobby")
     local triggerPath    = logsDir .. "\\PROBE_COMPLETE_" .. pianoName .. ".txt"
     local triggerData = string.format(
-        '{"csv_path": "%s", "piano_id": "%s", "chamfer_style": "%s", "edge_chamfer": %.6f, "lip_fillet": %.6f}',
-        csvPathNetwork:gsub("\\", "\\\\"), pianoName, chamferStyle, preset.edge_chamfer, preset.lip_fillet)
+        '{"csv_path": "%s", "piano_id": "%s", "shoulder_override": %.6f, "chamfer_style": "%s", "edge_chamfer": %.6f, "lip_fillet": %.6f}',
+        csvPathNetwork:gsub("\\", "\\\\"), pianoName, shoulder, chamferStyle, preset.edge_chamfer, preset.lip_fillet)
+    local siblingHint = ""
+    if sibName then
+        siblingHint = sib
+            and string.format("\n\nNext: when this one finishes, run Generate File again for %s\n(leave Shoulder Length on DEFAULT).", sibName)
+            or string.format("\n\nThe other half (%s) still needs probing.", sibName)
+    end
 
     local tFile = io.open(triggerPath, "w")
     if tFile then
         tFile:write(triggerData)
         tFile:close()
-        mc.mcCntlSetLastError(inst, string.format("Shaping file generation sent for %s (%s %s)", pianoName, styleLabel, chamferStyle))
-        local detailLine
-        if chamferStyle == "roundover" then
-            detailLine =
-                string.format("  Edge Type    : Roundover\n") ..
-                string.format("  Lip Fillet   : %.4f\"\n\n", preset.lip_fillet)
-        else
-            detailLine =
-                string.format("  Edge Type    : Chamfer\n") ..
-                string.format("  Edge Chamfer : %.4f\"\n", preset.edge_chamfer) ..
-                string.format("  Lip Fillet   : %.4f\"\n\n", preset.lip_fillet)
-        end
+        mc.mcCntlSetLastError(inst, string.format("Generate File sent for %s: shoulder %.4f\" (%s), %s %s",
+            pianoName, shoulder, mode == 0 and "default shared" or "troubleshooting", styleLabel, chamferStyle))
         wx.wxMessageBox(
             string.format("Shaping file generation sent for:\n  %s\n\n", pianoName) ..
-            string.format("  Finish Style : %s\n",     styleLabel) ..
-            detailLine ..
+            string.format("  Shoulder length : %.4f\"\n", shoulder) ..
+            string.format("  Key height      : %s\n", keyHeight and string.format("%.4f\"", keyHeight) or "from probe data") ..
+            string.format("  Finish          : %s\n\n", styleText) ..
             ProbeScripts.GenerationNote(fusionReady) ..
             siblingHint,
             "Generation Started", wx.wxOK + wx.wxICON_INFORMATION)
