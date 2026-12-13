@@ -73,3 +73,85 @@
 [2026-11-27 18:14:38] ===== ProbeKeys Lower Half Completed Successfully =====
 [2026-11-27 18:14:38] Shoulder Length estimate: 1.6665
 [2026-11-27 18:14:38] Shoulder length vs New_Kingsbury_84727_Upper: this half 1.6665", other half 1.6649", diff 0.0016"
+[2026-12-13 11:48:52] ===== Final Keytop Shaping Started =====
+[2026-12-13 11:49:26] Single-tap calibration offset:
+[2026-12-13 11:49:26]   -Z: -0.026654
+[2026-12-13 11:49:26] Left bore center: X0.0054 Y-0.0018  (diameter X0.9985 Y1.0026)
+[2026-12-13 11:49:32] Surface Z datum set at: 0.0000
+[2026-12-13 11:49:35] ID hole 1: Z=-0.1059 (calibrated), bit=1
+[2026-12-13 11:49:39] ID hole 2: Z=-0.1059 (calibrated), bit=1
+[2026-12-13 11:49:41] ID hole 3: Z=-0.0010 (calibrated), bit=0
+[2026-12-13 11:49:44] ID hole 4: Z=-0.0005 (calibrated), bit=0
+[2026-12-13 11:49:47] ID hole 5: Z=-0.1048 (calibrated), bit=1
+[2026-12-13 11:49:51] ID hole 6: Z=-0.1048 (calibrated), bit=1
+[2026-12-13 11:49:53] ID hole 7: Z=0.0010 (calibrated), bit=0
+[2026-12-13 11:49:56] ID hole 8: Z=0.0014 (calibrated), bit=0
+[2026-12-13 11:49:59] ID hole 9: Z=0.0024 (calibrated), bit=0
+[2026-12-13 11:50:02] ID hole 10: Z=-0.1011 (calibrated), bit=1
+[2026-12-13 11:50:02] Fixture ID detected: 51 (binary: 00110011)
+[2026-12-13 11:50:31] Right bore center (in datum coords): X45.9969 Y0.0052  (diameter X0.9954 Y1.0021)
+[2026-12-13 11:50:31] Right bore position relative to left: X45.9969 Y0.0052
+[2026-12-13 11:50:31] Bore alignment angle: 0.0065 degrees
+[2026-12-13 11:50:41] Right bore surface Z: -0.0034" -- Z origin split by +0.0017" (midpoint between bores)
+[2026-12-13 11:50:41] Bore separation: 45.9969" (nominal 46.0", error -0.0031") -- X origin split by +0.0015"
+[2026-12-13 11:50:41] Probe-session bore separation (New_Kingsbury_84727_Lower): 45.9946"
+[2026-12-13 11:50:41] G68 rotation applied: 0.0065 degrees centered at 0,0
+[2026-12-13 11:50:41] Validating keytop material Z against New_Kingsbury_84727_Lower: KeyHeightZ=0.3395 + 0.07 material = expected 0.4095 (tolerance +/-0.005)
+[2026-12-13 11:50:47]   Point 1 (X42.55 Y0.00): measured Z=0.4186  diff=+0.0090
+[2026-12-13 11:50:53]   Point 2 (X32.35 Y0.00): measured Z=0.4217  diff=+0.0121
+[2026-12-13 11:51:00]   Point 3 (X22.15 Y0.00): measured Z=0.4188  diff=+0.0092
+[2026-12-13 11:51:07]   Point 4 (X11.95 Y0.00): measured Z=0.4157  diff=+0.0062
+[2026-12-13 11:51:13]   Point 5 (X1.75 Y0.00): measured Z=0.4165  diff=+0.0070
+[2026-12-13 11:51:13] Z validation summary: avg diff=+0.0087  max diff=+0.0121 (Z=0.4217)  min diff=+0.0062 (Z=0.4157)
+[2026-12-13 11:51:13] Z VALIDATION OUT OF TOLERANCE: avg diff=+0.0087 (tolerance +/-0.005)
+[2026-12-13 11:51:13] Average difference (possible datum shift): +0.0087" -- default is no Z change
+[2026-12-13 11:52:28] No Z change (default) -- continuing with the probed datum
+[2026-12-13 11:52:28] Found matching fixture ID 51 in folder: New_Kingsbury_84727_Lower
+[2026-12-13 11:52:28] Piano: New_Kingsbury S/N 84727, Section: Lower
+[2026-12-13 11:52:28] Found shaping file: C:\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
+[2026-12-13 11:52:30] ===== Final Shaping Started =====
+[2026-12-13 11:52:30] Fixture ID: 51
+[2026-12-13 11:52:30] Section: Lower
+[2026-12-13 11:52:30] G-code file: C:\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
+[2026-12-13 11:52:30] Queued (with blow-off + park): C:\Mach4Hobby\Profiles\BLP\Temp\FinalShapingWithBlowOff.tap
+[2026-12-13 11:52:30] Deferred load marker created: C:\Mach4Hobby\Profiles\BLP\Temp\DeferredGCode.txt
+[2026-12-13 12:50:11] ===== Final Keytop Shaping Started =====
+[2026-12-13 12:50:44] Single-tap calibration offset:
+[2026-12-13 12:50:44]   -Z: -0.026457
+[2026-12-13 12:50:44] Left bore center: X0.0021 Y0.0007  (diameter X0.9985 Y1.0020)
+[2026-12-13 12:50:50] Surface Z datum set at: 0.0000
+[2026-12-13 12:50:54] ID hole 1: Z=-0.1061 (calibrated), bit=1
+[2026-12-13 12:50:57] ID hole 2: Z=-0.1062 (calibrated), bit=1
+[2026-12-13 12:51:00] ID hole 3: Z=-0.0014 (calibrated), bit=0
+[2026-12-13 12:51:03] ID hole 4: Z=-0.0009 (calibrated), bit=0
+[2026-12-13 12:51:06] ID hole 5: Z=-0.1053 (calibrated), bit=1
+[2026-12-13 12:51:09] ID hole 6: Z=-0.1053 (calibrated), bit=1
+[2026-12-13 12:51:12] ID hole 7: Z=0.0005 (calibrated), bit=0
+[2026-12-13 12:51:15] ID hole 8: Z=0.0008 (calibrated), bit=0
+[2026-12-13 12:51:18] ID hole 9: Z=0.0017 (calibrated), bit=0
+[2026-12-13 12:51:21] ID hole 10: Z=-0.1019 (calibrated), bit=1
+[2026-12-13 12:51:21] Fixture ID detected: 51 (binary: 00110011)
+[2026-12-13 12:51:50] Right bore center (in datum coords): X45.9953 Y0.0057  (diameter X0.9959 Y1.0017)
+[2026-12-13 12:51:50] Right bore position relative to left: X45.9953 Y0.0057
+[2026-12-13 12:51:50] Bore alignment angle: 0.0071 degrees
+[2026-12-13 12:51:59] Right bore surface Z: -0.0031" -- Z origin split by +0.0016" (midpoint between bores)
+[2026-12-13 12:51:59] Bore separation: 45.9953" (nominal 46.0", error -0.0047") -- X origin split by +0.0024"
+[2026-12-13 12:51:59] Probe-session bore separation (New_Kingsbury_84727_Lower): 45.9946"
+[2026-12-13 12:51:59] G68 rotation applied: 0.0071 degrees centered at 0,0
+[2026-12-13 12:51:59] Validating keytop material Z against New_Kingsbury_84727_Lower: KeyHeightZ=0.3395 + 0.07 material = expected 0.4095 (tolerance +/-0.005)
+[2026-12-13 12:52:05]   Point 1 (X42.55 Y0.00): measured Z=0.4181  diff=+0.0085
+[2026-12-13 12:52:12]   Point 2 (X32.35 Y0.00): measured Z=0.4200  diff=+0.0105
+[2026-12-13 12:52:18]   Point 3 (X22.15 Y0.00): measured Z=0.4164  diff=+0.0069
+[2026-12-13 12:52:25]   Point 4 (X11.95 Y0.00): measured Z=0.4211  diff=+0.0116
+[2026-12-13 12:52:32]   Point 5 (X1.75 Y0.00): measured Z=0.4163  diff=+0.0068
+[2026-12-13 12:52:32] Z validation summary: avg diff=+0.0088  max diff=+0.0116 (Z=0.4211)  min diff=+0.0068 (Z=0.4163)
+[2026-12-13 12:52:32] Z VALIDATION OUT OF TOLERANCE: avg diff=+0.0088 (tolerance +/-0.005)
+[2026-12-13 12:52:32] Average difference (possible datum shift): +0.0088" -- default is no Z change
+[2026-12-13 12:52:34] No Z change (default) -- continuing with the probed datum
+[2026-12-13 12:52:34] User selected file: C:\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
+[2026-12-13 12:52:35] ===== Final Shaping Started =====
+[2026-12-13 12:52:35] Fixture ID: 51
+[2026-12-13 12:52:35] Section: Lower
+[2026-12-13 12:52:35] G-code file: C:\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
+[2026-12-13 12:52:35] Queued (with blow-off + park): C:\Mach4Hobby\Profiles\BLP\Temp\FinalShapingWithBlowOff.tap
+[2026-12-13 12:52:35] Deferred load marker created: C:\Mach4Hobby\Profiles\BLP\Temp\DeferredGCode.txt

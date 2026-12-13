@@ -26,3 +26,10 @@ Timestamp,Operation,FixtureID,OriginMachineX,OriginMachineY,OriginMachineZ
 2026-12-06 09:40:30,FinalKeytopShaping,50.0,4.9890,13.6243,-4.7478
 2026-12-06 10:36:56,FinalKeytopShaping,50.0,4.9889,13.6259,-4.7458
 2026-12-06 11:49:48,RegisterFixtureBores,50,4.9885,13.6267,-4.7437
+2026-12-13 10:56:28,RegisterFixtureBores,50,4.9809,13.6267,-4.7493
+2026-12-13 11:08:22,RegisterFixtureBores,50,4.9880,13.6274,-4.7494
+2026-12-13 11:24:17,RegisterFixtureBores,50,4.9883,13.6263,-4.7489
+2026-12-13 11:27:08,RegisterFixtureBores,50,4.9883,13.6262,-4.7490
+2026-12-13 11:50:41,FinalKeytopShaping,51.0,4.9922,13.6244,-4.7732
+2026-12-13 12:51:59,FinalKeytopShaping,51.0,4.9919,13.6251,-4.7715
+2026-12-13 13:41:43,RegisterFixtureBores,50,4.9881,13.6270,-4.7460

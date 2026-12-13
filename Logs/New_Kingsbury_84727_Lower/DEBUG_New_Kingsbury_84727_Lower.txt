@@ -46,3 +46,61 @@
 09:32:48 - File moved successfully
 09:32:48 - === PROCESSING COMPLETE: SUCCESS ===
 09:32:48 - Output file: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
+11:41:20 - === STARTING PROCESSING: New_Kingsbury_84727_Lower ===
+11:41:20 - [PROGRESS] Starting - Received trigger for New_Kingsbury_84727_Lower
+11:41:21 - Removed old file: New_Kingsbury_84727_Lower.tap
+11:41:21 - [PROGRESS] Parsing CSV - \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.csv
+11:41:21 - Parsing CSV: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.csv
+11:41:21 - Found data for 26 keys
+11:41:21 - Shoulder from 32 readings (median, 0 outlier(s) dropped)
+11:41:21 - Calculated Lower section params: ShoulderLength=1.6010, KeyHeight=0.3395
+11:41:21 - Shoulder override applied: 1.6231 (measured 1.6010)
+11:41:22 - Processing 26 white keys in Lower section
+11:41:22 - Calculated parameters for 26 keys
+11:41:22 - [PROGRESS] Switching to Design workspace
+11:41:22 - Switching to Design workspace...
+11:41:25 - Switched to Design workspace
+11:41:25 - [PROGRESS] Updating parameters - Building batch update for 26 keys
+11:41:25 - Using batch modifyParameters API for efficient updates
+11:41:25 - ShoulderLength = 1.6231 in
+11:41:25 - KeyHeight = 0.3395 in
+11:41:25 - Style: EdgeChamfer = 0.0135 in
+11:41:25 - Style: LipFillet = 0.085 in
+11:41:26 - Built batch update with 118 parameters
+11:41:26 - [PROGRESS] Updating parameters - Applying 118 params + geometry rebuild
+11:41:36 - Batch modifyParameters result: True
+11:41:36 - [PROGRESS] Switching to Manufacturing workspace
+11:41:36 - Switching to Manufacturing workspace...
+11:43:19 - Switched to Manufacturing workspace
+11:43:19 - [PROGRESS] Generating toolpaths - 1 setups for Lower
+11:43:19 - Starting toolpath generation for 1 setups: ['Lower Shaping']
+11:43:32 - [PROGRESS] Generating toolpaths - 10s elapsed
+11:43:43 - [PROGRESS] Generating toolpaths - 21s elapsed
+11:43:55 - [PROGRESS] Generating toolpaths - 32s elapsed
+11:44:04 - [PROGRESS] Generating toolpaths - 42s elapsed
+11:44:14 - [PROGRESS] Generating toolpaths - 52s elapsed
+11:44:22 - Still generating toolpaths... 61 seconds elapsed
+11:44:26 - [PROGRESS] Generating toolpaths - 63s elapsed
+11:44:35 - [PROGRESS] Generating toolpaths - 73s elapsed
+11:44:45 - [PROGRESS] Generating toolpaths - 83s elapsed
+11:44:55 - [PROGRESS] Generating toolpaths - 94s elapsed
+11:45:05 - [PROGRESS] Generating toolpaths - 104s elapsed
+11:45:15 - [PROGRESS] Generating toolpaths - 114s elapsed
+11:45:22 - Still generating toolpaths... 120 seconds elapsed
+11:45:26 - [PROGRESS] Generating toolpaths - 124s elapsed
+11:45:36 - [PROGRESS] Generating toolpaths - 135s elapsed
+11:45:47 - [PROGRESS] Generating toolpaths - 145s elapsed
+11:45:57 - [PROGRESS] Generating toolpaths - 156s elapsed
+11:46:08 - [PROGRESS] Generating toolpaths - 166s elapsed
+11:46:18 - [PROGRESS] Generating toolpaths - 177s elapsed
+11:46:21 - Toolpath generation complete
+11:46:21 - [PROGRESS] Exporting G-code
+11:46:22 - Starting G-code export...
+11:46:22 - Found 2 NC programs
+11:46:22 - Exporting NC program: 'Lower Shaping'
+11:46:25 -   Post process completed
+11:46:26 - Looking for exported file: C:\Users\BLP CNC\Downloads\Lower Shaping.tap
+11:46:26 - Moving to \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
+11:46:29 - File moved successfully
+11:46:29 - === PROCESSING COMPLETE: SUCCESS ===
+11:46:29 - Output file: \\BLPCNC\Mach4Hobby\Profiles\BLP\Logs\New_Kingsbury_84727_Lower\New_Kingsbury_84727_Lower.tap
