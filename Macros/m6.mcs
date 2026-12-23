@@ -1,4 +1,8 @@
 function m6()
     local inst = mc.mcGetInstance()
-    return ProbeScripts.M6_ToolChange(inst) or mc.MERROR_NOERROR
+    if MachineLog then MachineLog.Write("Macro", "M6 start", (mc.mcToolGetCurrent(inst)), (mc.mcToolGetSelected(inst))) end
+    local rc = ProbeScripts.M6_ToolChange(inst) or mc.MERROR_NOERROR
+    -- A start with no finish means the tool change stopped on an error
+    if MachineLog then MachineLog.Write("Macro", "M6 finish", "", (mc.mcToolGetCurrent(inst))) end
+    return rc
 end

@@ -1,6 +1,9 @@
 ProbeScripts = {}
 local wx = wx or require("wx")
 
+-- Machine log. pcall: probing and tool changes must still work if the logger can't load.
+pcall(dofile, "C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\MachineLog.lua")
+
 -- ========== MOTION PAUSE LOG ==========
 -- Probe Keys has been seen to stand completely still for ~1 minute between
 -- side probe points with nothing in the script waiting that long. Every
