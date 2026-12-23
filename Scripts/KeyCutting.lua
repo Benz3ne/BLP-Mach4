@@ -5,8 +5,8 @@
 -- Runs in the Lua Panel "luaKeyCutting" on the Key Cutting tab of STM1325.set.
 -- Lua Panels can't see ScreenLoad.lua's functions, so this file stands alone.
 --
--- It only reads the Logs folder. The step buttons run the same macros as before:
---   Trim M210, Probe M208, Make M217, Shape M211, Set G55 M218
+-- Trim, Probe, Shape and Set G55 run the same macros as before (M210, M208, M211, M218).
+-- Make works out the toolpaths here with KeyToolpaths.lua and writes the half's .tap file.
 
 local KeyCutting = {}
 
@@ -15,7 +15,8 @@ local LOGS = ROOT .. "Logs\\"
 local NEW_PIANO = "New piano"                      -- picker entry that shows a blank job
 local QUEUED_FILE = "FinalShapingWithBlowOff.tap"   -- what M211 queues: the .tap plus blow-off
 
-dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle, shoulder and Fusion checks
+dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle and shoulder math
+local KeyToolpaths = dofile(ROOT .. "Scripts\\KeyToolpaths.lua")
 
 local inst = mc.mcGetInstance()
 
@@ -24,9 +25,8 @@ local inst = mc.mcGetInstance()
 
 local REFRESH_MS = 500
 local FILE_CHECK_SECONDS = 2
-local FUSION_QUIET_SECONDS = 300    -- no Fusion progress for this long means it stopped
 
--- Fixture and Fusion model geometry, in inches (G55)
+-- Fixture and keytop geometry, in inches (G55)
 local FIRST_KEY_X, KEY_SPACING, KEYS_PER_HALF = 1.75, 1.7, 26
 local DATUM_Y = -1.25               -- shoulder length and key rotation start here
 local FRONT_Y = -1.351              -- front edge of the finished keytop
@@ -35,7 +35,7 @@ local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail
 local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
 local DEFAULT_CORNER_RADIUS = 0.085
 
--- The top finish pass runs around every key, so it shows where Fusion put each one
+-- The top finish pass runs around every key, so it shows where the toolpath puts each one
 local CHECK_TOOL = 19
 local CHECK_TOOL_RADIUS = 0.114
 local CHECK_LIMIT = 0.003
@@ -43,9 +43,17 @@ local CHECK_LIMIT = 0.003
 local STEPS = {
     {title = "Trim old keytops", button = "Trim",  macro = "M210"},
     {title = "Probe keys",       button = "Probe", macro = "M208"},
-    {title = "Make toolpath",    button = "Make",  macro = "M217"},
+    {title = "Make toolpath",    button = "Make"},
     {title = "Shape keytops",    button = "Shape", macro = "M211"},
 }
+
+-- How far the edges are taken down
+local FINISHES = {
+    {name = "Light",  edgeChamfer = 0.0075, lipFillet = 0.050},
+    {name = "Medium", edgeChamfer = 0.0135, lipFillet = 0.085},
+    {name = "Heavy",  edgeChamfer = 0.0175, lipFillet = 0.110},
+}
+local USUAL_FINISH = 2
 
 local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
@@ -216,7 +224,7 @@ local function measureKey(key, points)
     }
 end
 
--- The finished keytop shape as a closed list of {x, y}, the way the Fusion model draws it
+-- The finished keytop shape as a closed list of {x, y}
 local function keyOutline(size, shoulderLength, cornerRadius)
     local half, r = size.width / 2, cornerRadius
     local shoulderY = DATUM_Y + shoulderLength
@@ -256,6 +264,7 @@ end
 -- filed under the key position(s) it passes, so the drawing only visits what is visible.
 local function readToolpath(path)
     local operations, current = {}, nil
+    local shoulder, lipFillet       -- only in files made by KeyToolpaths.lua
     local x, y, motion, lineNumber = 0, 0, 0, 0
 
     local function addMove(x1, y1, x2, y2)
@@ -272,6 +281,8 @@ local function readToolpath(path)
         local comment = line:match("^%(([^()]*)%)")
         if comment then
             -- "(L TOP FACE FINISH)" starts an operation; "(T19 D=0.228 ...)" describes a tool
+            shoulder = shoulder or tonumber(comment:match("SHOULDER=([%d.]+)"))
+            lipFillet = lipFillet or tonumber(comment:match("LIP=([%d.]+)"))
             local name = comment:match("^[LU] (.+)")
             if name then
                 current = {name = titleCase(name), firstLine = lineNumber, moves = {}}
@@ -305,7 +316,7 @@ local function readToolpath(path)
             x, y = newX, newY
         end
     end
-    return {operations = operations, lineCount = lineNumber}
+    return {operations = operations, lineCount = lineNumber, shoulder = shoulder, lipFillet = lipFillet}
 end
 
 local function distanceToOutline(x, y, outline)
@@ -364,25 +375,19 @@ local function readProbedPoints(path)
     return points
 end
 
--- State of the toolpath file: none, waiting, making, failed, old or ready
-local function toolpathState(half, folder, base)
-    if wx.wxFileExists(LOGS .. "PROBE_COMPLETE_" .. folder .. ".txt") then
-        return "waiting"
-    end
-    local progressTime = fileTime(LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt")
-    if half.fusionLog then
-        local lastRun = half.fusionLog:match(".*Parsing CSV:(.*)$") or ""
-        local result = lastRun:match("PROCESSING COMPLETE: (%a+)")
-        if result == "FAILED" then return "failed" end
-        if lastRun ~= "" and not result then
-            half.fusionStep = lastMatch(lastRun, "%[PROGRESS%] ([^\r\n]+)")
-            return os.time() - progressTime < FUSION_QUIET_SECONDS and "making" or "failed"
-        end
-    end
-    half.tapTime = fileTime(base .. ".tap")
+-- State of the toolpath file: none, old or ready
+local function toolpathState(half)
     if not half.tapTime then return "none" end
     if half.probedTime and half.tapTime < half.probedTime then return "old" end
     return "ready"
+end
+
+-- Files made by Fusion don't say which shoulder length and corner they used; Fusion's log does
+local function readFusionLog(folder, name)
+    local log = readFile(LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt") or ""
+    return tonumber(lastMatch(log, "ShoulderLength = ([%d.]+) in")
+            or lastMatch(log, "ShoulderLength" .. name .. " = ([%d.]+) in")),
+        tonumber(lastMatch(log, "LipFillet = ([%d.]+) in"))
 end
 
 local function readHalf(piano, name)
@@ -404,22 +409,18 @@ local function readHalf(piano, name)
     local shapedStamp = lastMatch(session, "%[([%d%-: ]+)%] ===== Final Shaping Started")
     half.shapedTime = shapedStamp and reportTime(shapedStamp)
 
-    half.fusionLog = readFile(LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt")
-    half.toolpathState = toolpathState(half, folder, base)
+    half.tapTime = fileTime(base .. ".tap")
+    half.toolpathState = toolpathState(half)
+    half.toolpath = half.tapTime and cachedToolpath(base .. ".tap", half.tapTime)
 
     -- Draw the keys with the shoulder length and corner the toolpath was made with.
     -- Without a toolpath, use this half's own measured shoulder.
     local usedShoulder, cornerRadius
-    if half.toolpathState == "ready" and half.fusionLog then
-        usedShoulder = tonumber(lastMatch(half.fusionLog, "ShoulderLength = ([%d.]+) in")
-            or lastMatch(half.fusionLog, "ShoulderLength" .. name .. " = ([%d.]+) in"))
-        cornerRadius = tonumber(lastMatch(half.fusionLog, "LipFillet = ([%d.]+) in"))
+    if half.toolpathState == "ready" then
+        usedShoulder, cornerRadius = half.toolpath.shoulder, half.toolpath.lipFillet
+        if not usedShoulder then usedShoulder, cornerRadius = readFusionLog(folder, name) end
     end
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
-
-    if half.toolpathState == "ready" or half.toolpathState == "old" then
-        half.toolpath = cachedToolpath(base .. ".tap", half.tapTime)
-    end
 
     for position, number in ipairs(whiteKeys(name)) do
         local key = {number = number, position = position, points = points[number],
@@ -469,10 +470,7 @@ local function nextStep(halves)
         end
     end
     for _, name in ipairs({"Lower", "Upper"}) do
-        local state = halves[name].toolpathState
-        if state == "waiting" or state == "making" then
-            return 3, name, "Wait for the " .. name .. " toolpath."
-        elseif state ~= "ready" and not halves[name].shapedTime then
+        if halves[name].toolpathState ~= "ready" and not halves[name].shapedTime then
             return 3, name, "Make the " .. name .. " toolpath."
         end
     end
@@ -504,13 +502,7 @@ local function stepStatus(half, lastTrim)
     end
 
     local state = half.toolpathState
-    if state == "waiting" then
-        status[3] = {text = "Sent. Waiting for Fusion to pick it up", color = COLOR.amber}
-    elseif state == "making" then
-        status[3] = {text = "Fusion: " .. (half.fusionStep or "starting"), color = COLOR.amber}
-    elseif state == "failed" then
-        status[3] = {text = "Fusion did not finish. Make it again", color = COLOR.red}
-    elseif state == "old" then
+    if state == "old" then
         status[3] = {text = "Older than the last probing. Make it again", color = COLOR.red}
     elseif state == "ready" and #half.badKeys > 0 then
         status[3] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red, done = true}
@@ -526,6 +518,79 @@ local function stepStatus(half, lastTrim)
         status[4] = {text = "Glue the new keytops on first", color = COLOR.faint}
     end
     return status
+end
+
+
+-- ---------- Making the toolpath ----------
+
+local function say(parent, message, icon)
+    wx.wxMessageBox(message, "Make toolpath", wx.wxOK + icon, parent)
+end
+
+-- Both halves share one shoulder length, taken near middle C, so they meet there.
+-- Returns the length and a note for the operator.
+local function sharedShoulder(half)
+    local otherName = half.name == "Lower" and "Upper" or "Lower"
+    local mine = ProbeScripts.ReadShoulderInfo(half.folder)
+    local other = ProbeScripts.ReadShoulderInfo((half.folder:gsub("%a+$", otherName)))
+    if not other or not other.junction then
+        return mine.junction, "The " .. otherName .. " half isn't probed yet, so this uses the " ..
+            half.name .. " half's own shoulder. Probe both halves first if you can."
+    end
+    local note = "Shared with the " .. otherName .. " half."
+    if other.shaped then
+        note = "CAREFUL: the " .. otherName .. " half is already cut. If it was cut with a different " ..
+            "shoulder, the two halves won't line up at middle C."
+    end
+    return (mine.junction + other.junction) / 2, note
+end
+
+-- Asks for the finish, then writes the half's shaping file. Nothing moves.
+local function makeToolpath(parent, half)
+    local missing = {}
+    for _, key in ipairs(half.keys) do
+        if not key.size then table.insert(missing, key.number) end
+    end
+    if #missing > 0 then
+        say(parent, "Probe the " .. half.name .. " half first. There is no complete probe data for " ..
+            joinKeys(missing) .. ".", wx.wxICON_WARNING)
+        return
+    end
+
+    local base = LOGS .. half.folder .. "\\" .. half.folder
+    local shoulder, shoulderNote = sharedShoulder(half)
+    local job = {half = half.name, keys = half.keys, shoulderLength = shoulder,
+        keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv")}
+
+    local problems = KeyToolpaths.problems(job)
+    if #problems > 0 then
+        say(parent, "These measurements can't be right, so no toolpath was made:\n\n" ..
+            table.concat(problems, "\n") .. "\n\nProbe the " .. half.name .. " half again.", wx.wxICON_ERROR)
+        return
+    end
+
+    local choices = {}
+    for i, finish in ipairs(FINISHES) do
+        choices[i] = string.format("%s:  edge chamfer %.4f\",  front corners %.3f\"",
+            finish.name, finish.edgeChamfer, finish.lipFillet)
+    end
+    local warning = half.shapedTime and "CAREFUL: this half has already been shaped once.\n\n" or ""
+    local dialog = wx.wxSingleChoiceDialog(parent, string.format(
+        "%s%s\n\nKey height %.4f\"    Shoulder %.4f\"\n%s\n\nChoose the finish:",
+        warning, half.folder, job.keyHeight, shoulder, shoulderNote), "Make toolpath", choices)
+    dialog:SetSelection(USUAL_FINISH - 1)
+    local answer, chosen = dialog:ShowModal(), dialog:GetSelection()
+    dialog:Destroy()
+    if answer ~= wx.wxID_OK then return end
+
+    job.edgeChamfer = FINISHES[chosen + 1].edgeChamfer
+    job.lipFillet = FINISHES[chosen + 1].lipFillet
+    local gcode = KeyToolpaths.build(job)
+    local file = assert(io.open(base .. ".tap", "w"))
+    file:write(gcode)
+    file:close()
+    mc.mcCntlSetLastError(inst, string.format("Toolpath made for %s: %s, shoulder %.4f",
+        half.folder, FINISHES[chosen + 1].name, shoulder))
 end
 
 
@@ -562,7 +627,6 @@ local READY = {
     {label = "Boot auto",
         isOn = function() return signalOn(mc.OSIG_OUTPUT52) end,
         tap = function() toggleSignal(mc.OSIG_OUTPUT52) end},
-    {label = "Fusion", isOn = function() return (ProbeScripts.CheckFusionHeartbeat()) end},
 }
 
 local function lastTrimTime()
@@ -712,8 +776,7 @@ function KeyCutting.Panel(parent)
         for _, name in ipairs({"Lower", "Upper"}) do
             local folder = piano .. "_" .. name
             local base = LOGS .. folder .. "\\" .. folder
-            for _, path in ipairs({base .. ".csv", base .. "_Report.txt", base .. ".tap",
-                LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt", LOGS .. "PROBE_COMPLETE_" .. folder .. ".txt"}) do
+            for _, path in ipairs({base .. ".csv", base .. "_Report.txt", base .. ".tap"}) do
                 table.insert(stamp, tostring(fileTime(path)))
             end
         end
@@ -994,7 +1057,7 @@ function KeyCutting.Panel(parent)
         elseif not key.points then
             y = wrapped(dc, "Not probed yet.", x, y, area.w - 16, 12, COLOR.faint)
         elseif half.toolpathState == "ready" then
-            y = wrapped(dc, "This toolpath can't be checked: Fusion's log doesn't say which shoulder length it used.",
+            y = wrapped(dc, "This toolpath can't be checked: it doesn't say which shoulder length it used.",
                 x, y, area.w - 16, 12, COLOR.faint)
         else
             y = wrapped(dc, "No current toolpath to compare.", x, y, area.w - 16, 12, COLOR.faint)
@@ -1040,7 +1103,12 @@ function KeyCutting.Panel(parent)
             centered(dc, step.button, 240, y + 9, 70, 43, 14,
                 running and COLOR.gray or isNext and "#FFFFFF" or COLOR.text, true)
             tapArea(240, y + 9, 70, 43, function()
-                if not running then mc.mcCntlMdiExecute(inst, step.macro) end
+                if running then return end
+                if step.macro then
+                    mc.mcCntlMdiExecute(inst, step.macro)
+                else
+                    makeToolpath(page, halves[halfName])
+                end
             end)
         end
     end
