@@ -26,6 +26,9 @@ local DEPS = _G.ROOT .. "\\Dependencies"
 package.path = DEPS .. "\\?.txt;" .. DEPS .. "\\?.lua;" .. package.path
 dofile(_G.ROOT .. "\\ButtonScripts.lua")
 
+-- Machine log. pcall: the screen must still load if the logger can't.
+pcall(dofile, _G.ROOT .. "\\MachineLog.lua")
+
 
 
 state = {}  -- Used by SyncMPG() for axis_rates and mpg0_inc tracking
@@ -4110,6 +4113,17 @@ end
 
 
 
+if MachineLog then
+    MachineLog.Start()
+    MachineLog.TrackActions({
+        "CycleStart", "CycleStop", "RecoverThenReset", "RefAllHome", "ToggleSpindle",
+        "MachinePark", "ReturnToMachineZero", "TargetMove", "MeasureCurrentTool", "SelectToolDialog",
+        "DeployVirtual", "SetWorkOffset", "CancelG68", "SetCenter", "ToggleHeightOffset",
+        "ToggleSoftLimits", "KeyboardInputsToggle", "ToggleAuxOutput", "ToggleAutomation",
+        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "MaintenanceDialog"
+    })
+end
+
 --Must be at the END of the script
 UIUpdateTimer = wx.wxTimer()
 UIUpdateTimer:Connect(wx.wxEVT_TIMER, function(event)
@@ -4117,5 +4131,6 @@ UIUpdateTimer:Connect(wx.wxEVT_TIMER, function(event)
     UpdateUIStates()
     UpdateDynamicLabels()
     ButtonEnable()
+    if MachineLog then MachineLog.Poll() end
 end)
 UIUpdateTimer:Start(100)
