@@ -872,6 +872,21 @@ function RunFromHere()
         end
     end
 
+    -- An arc line without its own G2/G3 needs the earlier line that set it
+    local function stripComments(line)
+        return (line:gsub("%(.-%)", ""):gsub(";.*", ""):upper())
+    end
+    local startLine = safeLine + 1  -- 1-indexed for our table
+    if stripComments(lines[startLine] or ""):match("[IJK]") then
+        while startLine > 1 and not stripComments(lines[startLine]):match("G0*[0-3]%f[%D]") do
+            startLine = startLine - 1
+        end
+        if startLine ~= safeLine + 1 then
+            safeLine = startLine - 1
+            adjustmentWarning = string.format("Starting from line %d instead (arc command)", startLine)
+        end
+    end
+
     -- Collect machine state from gcode
     local state = {
         x = nil, y = nil, z = nil,
