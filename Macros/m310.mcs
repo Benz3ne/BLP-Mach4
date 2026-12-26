@@ -1,6 +1,6 @@
 function m310()
     local inst = mc.mcGetInstance()
     local rc, message = ProbeScripts.M310_ProbeToolHeight(inst)
-    if not rc then error(message) end
+    if not rc then ProbeScripts.StopWithMessage(inst, message) end
     return rc
 end

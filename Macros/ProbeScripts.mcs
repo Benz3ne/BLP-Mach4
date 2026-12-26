@@ -386,12 +386,28 @@ function ProbeScripts.Probe(inst, direction, setDatum, returnToStart, maxTravel,
 end
 
 
+-- Mach4 shows nothing when a macro stops with error(), so tell the operator first
+function ProbeScripts.StopWithMessage(inst, message)
+    mc.mcCntlSetLastError(inst, message)
+    wx.wxMessageBox(message, "Program Stopped", wx.wxOK + wx.wxICON_ERROR)
+    error(message, 0)
+end
+
+-- Work and machine positions can't be trusted until X, Y and Z are homed
+function ProbeScripts.StopIfNotHomed(inst)
+    for _, axis in ipairs({mc.X_AXIS, mc.Y_AXIS, mc.Z_AXIS}) do
+        if mc.mcAxisIsHomed(inst, axis) ~= 1 then
+            ProbeScripts.StopWithMessage(inst, "Machine is not homed - press Home first")
+        end
+    end
+end
+
 -- Same as Probe, but stops the script on a miss so a false 0 is never used as a measurement
 function ProbeScripts.ProbeOrStop(inst, direction, ...)
     local edge, success = ProbeScripts.Probe(inst, direction, ...)
     if not success then
         local directionNames = {"+X", "-X", "+Y", "-Y", "-Z"}
-        error(string.format("Probe stopped - no clean contact probing %s", directionNames[direction]), 0)
+        ProbeScripts.StopWithMessage(inst, string.format("Probe stopped - no clean contact probing %s", directionNames[direction]))
     end
     return edge
 end
@@ -833,8 +849,10 @@ function ProbeScripts.DisplayResults(inst, results, title, options)
 end
 
 
--- Check if probe T1 is deployed
+-- Check that the machine is homed and probe T1 is deployed
 function ProbeScripts.CheckProbeDeployed(inst)
+    ProbeScripts.StopIfNotHomed(inst)
+
     local currentTool = mc.mcToolGetCurrent(inst)
 
     if currentTool == 1 then
@@ -1235,6 +1253,8 @@ end
 -- M310 Tool Height Measurement
 -- Returns 0, or nil and a message if the tool never touched the setter
 function ProbeScripts.M310_ProbeToolHeight(inst)
+    ProbeScripts.StopIfNotHomed(inst)
+
     -- Get current tool
     local tool = mc.mcToolGetCurrent(inst)
 
@@ -1377,6 +1397,8 @@ end
 
 -- M6 Tool Change Function
 function ProbeScripts.M6_ToolChange(inst)
+    ProbeScripts.StopIfNotHomed(inst)
+
     -- Set M6 in-progress flag (used by UI to disable override controls)
     mc.mcCntlSetPoundVar(inst, 499, 1)
 
@@ -1397,20 +1419,24 @@ function ProbeScripts.M6_ToolChange(inst)
     local current = mc.mcToolGetCurrent(inst)
     local requested = mc.mcToolGetSelected(inst)
 
-    local function AbortToolChange(message)
-        -- Restore FRO and RRO before error
+    local function RestoreOverrides()
         mc.mcCntlSetFRO(inst, savedFRO)
         mc.mcCntlSetRRO(inst, savedRRO)
         -- Clear M6 in-progress flag
         mc.mcCntlSetPoundVar(inst, 499, 0)
-        error(message)
+    end
+
+    local function AbortToolChange(message)
+        RestoreOverrides()
+        ProbeScripts.StopWithMessage(inst, message)
     end
 
     -- Movement error handling
     local function GcodeExecuteWait(gcode)
         local rc = mc.mcCntlGcodeExecuteWait(inst, gcode)
         if rc ~= mc.MERROR_NOERROR then
-            AbortToolChange("Motion aborted")
+            RestoreOverrides()
+            error("Motion aborted")
         end
     end
 
@@ -1423,6 +1449,11 @@ function ProbeScripts.M6_ToolChange(inst)
                 AbortToolChange("Tool change stopped - spindle not at RPM 0 after 30 seconds")
             end
             wx.wxMilliSleep(50)
+            -- This script keeps running after Stop, so end it here
+            if mc.mcCntlGetState(inst) == mc.MC_STATE_IDLE then
+                RestoreOverrides()
+                error("MACHINE_STOPPED", 0)
+            end
         end
     end
 
