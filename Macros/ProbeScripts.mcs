@@ -3439,7 +3439,7 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local boreMachineY = mc.mcCntlGetPoundVar(inst, 541)
 
     if boreMachineX == 0 and boreMachineY == 0 then
-        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in System Settings > Keytop Replacement.",
+        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in Keytop Settings.",
             "Configuration Required", wx.wxOK + wx.wxICON_ERROR)
         return false
     end
@@ -4035,7 +4035,7 @@ function ProbeScripts.ProbeKeys(inst)
     local boreMachineY = mc.mcCntlGetPoundVar(inst, 541)
 
     if boreMachineX == 0 and boreMachineY == 0 then
-        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in System Settings > Keytop Replacement.",
+        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in Keytop Settings.",
             "Configuration Required", wx.wxOK + wx.wxICON_ERROR)
         return false
     end
@@ -4946,7 +4946,7 @@ function ProbeScripts.PreProbeKeytops(inst)
     local boreMachineY = mc.mcCntlGetPoundVar(inst, 541)
 
     if boreMachineX == 0 and boreMachineY == 0 then
-        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in System Settings > Keytop Replacement.",
+        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in Keytop Settings.",
             "Configuration Required", wx.wxOK + wx.wxICON_ERROR)
         return false
     end
@@ -5195,7 +5195,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
              options = {"Top and Front", "Top Only"},
              columns = 1, default = 0},
             {type = "number", key = "removalDepth", label = "Removal Depth (inches)",
-             default = 0.07, persist = false, min = 0.001, max = 0.25,
+             default = mc.mcCntlGetPoundVar(inst, 544), persist = false, min = 0.001, max = 0.25,
              validateMsg = "Must be between 0.001-0.25"}
         }},
         {type = "section", label = "Additional Top Only", children = {
@@ -5546,7 +5546,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     local boreMachineY = mc.mcCntlGetPoundVar(inst, 541)
 
     if boreMachineX == 0 and boreMachineY == 0 then
-        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in System Settings > Keytop Replacement.",
+        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in Keytop Settings.",
             "Configuration Required", wx.wxOK + wx.wxICON_ERROR)
         return false
     end

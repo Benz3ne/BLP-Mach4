@@ -3143,15 +3143,6 @@ SYSTEM_SETTINGS = {
         }
     },
     {
-        title = "Keytop Replacement",
-        settings = {
-            {var = 540, label = "Left Bore X (Machine)", unit = "in",
-             tooltip = "X machine coordinate of left calibration bore center."},
-            {var = 541, label = "Left Bore Y (Machine)", unit = "in",
-             tooltip = "Y machine coordinate of left calibration bore center."}
-        }
-    },
-    {
         title = "Laser (T91)",
         settings = {
             {var = 545, label = "Laser Height Offset", unit = "in",
@@ -3160,9 +3151,55 @@ SYSTEM_SETTINGS = {
     }
 }
 
-function LoadSystemSettings()
+-- Keytop Settings Configuration
+KEYTOP_SETTINGS = {
+    {
+        title = "Fixture",
+        settings = {
+            {var = 540, label = "Left Bore X (Machine)", unit = "in",
+             tooltip = "X machine coordinate of left calibration bore center."},
+            {var = 541, label = "Left Bore Y (Machine)", unit = "in",
+             tooltip = "Y machine coordinate of left calibration bore center."}
+        }
+    },
+    {
+        title = "Trim",
+        settings = {
+            {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
+             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."}
+        }
+    },
+    {
+        title = "Make Toolpath: Key Height Limits",
+        settings = {
+            {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,
+             tooltip = "Make refuses keys that probe lower than this above the fixture."},
+            {var = 543, label = "Highest Key Height", unit = "in", default = 0.55,
+             tooltip = "Make refuses keys that probe higher than this above the fixture.\nKeys this tall usually still have their old keytops."}
+        }
+    },
+    {
+        title = "Make Toolpath: Finish Presets",
+        settings = {
+            {var = 560, label = "Light Edge Chamfer", unit = "in", default = 0.0075,
+             tooltip = "How far the top edges are taken down."},
+            {var = 561, label = "Light Front Corners", unit = "in", default = 0.050,
+             tooltip = "Radius of the two front corners."},
+            {var = 562, label = "Medium Edge Chamfer", unit = "in", default = 0.0135,
+             tooltip = "How far the top edges are taken down."},
+            {var = 563, label = "Medium Front Corners", unit = "in", default = 0.085,
+             tooltip = "Radius of the two front corners."},
+            {var = 564, label = "Heavy Edge Chamfer", unit = "in", default = 0.0175,
+             tooltip = "How far the top edges are taken down."},
+            {var = 565, label = "Heavy Front Corners", unit = "in", default = 0.110,
+             tooltip = "Radius of the two front corners."}
+        }
+    }
+}
+
+local function LoadSettings(sections)
     -- Loop through sections first
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         -- Then loop through settings within each section
         for _, setting in ipairs(section.settings) do
             local value = mc.mcProfileGetDouble(inst, "SystemSettings", "PV" .. setting.var, setting.default or 0)
@@ -3170,15 +3207,16 @@ function LoadSystemSettings()
         end
     end
 end
-LoadSystemSettings()
+LoadSettings(SYSTEM_SETTINGS)
+LoadSettings(KEYTOP_SETTINGS)
 
 
--- System Settings Dialog Function
-function SystemSettings()
+-- Settings window shared by System Settings and Keytop Settings
+local function ShowSettings(title, sections)
     local VALUE_FORMAT = "%.4f"
     
     -- Create dialog
-    local dialog = wx.wxDialog(wx.NULL, wx.wxID_ANY, "System Settings",
+    local dialog = wx.wxDialog(wx.NULL, wx.wxID_ANY, title,
                               wx.wxDefaultPosition, wx.wxSize(450, 500))
     dialog:Centre()
     local panel = wx.wxPanel(dialog, wx.wxID_ANY)
@@ -3190,7 +3228,7 @@ function SystemSettings()
     
     -- Calculate maximum label width for consistent alignment
     local maxLabelWidth = 0
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         for _, setting in ipairs(section.settings) do
             local testLabel = wx.wxStaticText(scroll, wx.wxID_ANY, setting.label .. ":")
             local width = testLabel:GetBestSize():GetWidth()
@@ -3202,7 +3240,7 @@ function SystemSettings()
     end
     
     -- Build UI for each section
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         -- Section header
         local header = wx.wxStaticText(scroll, wx.wxID_ANY, section.title)
         header:SetFont(wx.wxFont(10, wx.wxFONTFAMILY_DEFAULT, 
@@ -3270,6 +3308,14 @@ function SystemSettings()
         mc.mcCntlSetLastError(inst, "Settings saved")
     end
     dialog:Destroy()
+end
+
+function SystemSettings()
+    ShowSettings("System Settings", SYSTEM_SETTINGS)
+end
+
+function KeytopSettings()
+    ShowSettings("Keytop Settings", KEYTOP_SETTINGS)
 end
 
 
@@ -4255,7 +4301,7 @@ if MachineLog then
         "MachinePark", "ReturnToMachineZero", "TargetMove", "MeasureCurrentTool", "SelectToolDialog",
         "DeployVirtual", "SetWorkOffset", "CancelG68", "SetCenter", "ToggleHeightOffset",
         "ToggleSoftLimits", "KeyboardInputsToggle", "ToggleAuxOutput", "ToggleAutomation",
-        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "MaintenanceDialog"
+        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "KeytopSettings", "MaintenanceDialog"
     })
 end
 
