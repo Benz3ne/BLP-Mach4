@@ -20,3 +20,6 @@ Logs/FUSION_HEARTBEAT.txt
 
 # Local Fusion add-in test redirect (see KeytopParametricUpdate.py)
 logs_dir.local.txt
+
+# Machine log (written by Scripts/MachineLog.lua)
+Logs/Machine/

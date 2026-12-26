@@ -26,6 +26,9 @@ local DEPS = _G.ROOT .. "\\Dependencies"
 package.path = DEPS .. "\\?.txt;" .. DEPS .. "\\?.lua;" .. package.path
 dofile(_G.ROOT .. "\\ButtonScripts.lua")
 
+-- Machine log. pcall: the screen must still load if the logger can't.
+pcall(dofile, _G.ROOT .. "\\MachineLog.lua")
+
 
 
 state = {}  -- Used by SyncMPG() for axis_rates and mpg0_inc tracking
@@ -714,7 +717,7 @@ function CycleStop()
     }
 
     local state = mc.mcCntlGetState(inst)
-    local wasMoving = not notMovingStates[state]
+    local stillBefore = mc.mcCntlIsStill(inst)
 
     mc.mcCntlCycleStop(inst);
     mc.mcSpindleSetDirection(inst, 0);
@@ -724,6 +727,9 @@ function CycleStop()
 
     -- Wait for cycle stop to take effect before reset
     wx.wxMilliSleep(50)
+    -- A script can be running (e.g. waiting on a dialog) with the axes standing still
+    local stayedStill = stillBefore == 1 and mc.mcCntlIsStill(inst) == 1
+    local wasMoving = not notMovingStates[state] and not stayedStill
     mc.mcCntlMachineStateClear(inst)
     mc.mcCntlReset(inst)
 
@@ -764,11 +770,32 @@ function RunWithPLC(func)
     coroutine.resume(wait)
 end
 
+function AllAxesHomed()
+    return mc.mcAxisIsHomed(inst, mc.X_AXIS) == 1
+       and mc.mcAxisIsHomed(inst, mc.Y_AXIS) == 1
+       and mc.mcAxisIsHomed(inst, mc.Z_AXIS) == 1
+end
+
 -- Ref all axes: call with RunWithPLC(RefAllHome)
 function RefAllHome()
     mc.mcAxisDerefAll(inst)  
-    mc.mcAxisHomeAll(inst)
-    coroutine.yield()
+    if mc.mcAxisHomeAll(inst) ~= mc.MERROR_NOERROR then
+        mc.mcCntlSetLastError(inst, "Homing did not start - press Home again")
+        return
+    end
+
+    -- The PLC resumes this only while Mach4 is idle, so normally once homing ends.
+    -- Idle for 2 seconds without being homed means homing was stopped or failed.
+    local startTime = os.clock()
+    repeat
+        coroutine.yield()
+        local homed = AllAxesHomed()
+        if not homed and os.clock() - startTime > 2 then
+            mc.mcCntlSetLastError(inst, "Homing did not finish - press Home again")
+            return
+        end
+    until homed
+
     mc.mcCntlGcodeExecuteWait(inst, "G53 G1 X0 Y0 Z0 F50")
     mc.mcCntlMachineStateClear(inst)
     mc.mcCntlReset(inst)
@@ -845,14 +872,30 @@ function RunFromHere()
         end
     end
 
+    -- An arc line without its own G2/G3 needs the earlier line that set it
+    local function stripComments(line)
+        return (line:gsub("%(.-%)", ""):gsub(";.*", ""):upper())
+    end
+    local startLine = safeLine + 1  -- 1-indexed for our table
+    if stripComments(lines[startLine] or ""):match("[IJK]") then
+        while startLine > 1 and not stripComments(lines[startLine]):match("G0*[0-3]%f[%D]") do
+            startLine = startLine - 1
+        end
+        if startLine ~= safeLine + 1 then
+            safeLine = startLine - 1
+            adjustmentWarning = string.format("Starting from line %d instead (arc command)", startLine)
+        end
+    end
+
     -- Collect machine state from gcode
     local state = {
         x = nil, y = nil, z = nil,
+        zAtMachineHeight = false,  -- true if the last Z move was G53 (tool is clear of the part)
         tool = nil,
         spindleSpeed = nil,
-        spindleDir = "M5",
+        spindleDir = nil,
         feedRate = nil,
-        coolant = "M9",
+        coolant = nil,
         workOffset = nil
     }
 
@@ -874,21 +917,16 @@ function RunFromHere()
                 if speed then state.spindleSpeed = tonumber(speed) end
             end
 
-            if cleanLine:match("M3") then
-                state.spindleDir = "M3"
-            elseif cleanLine:match("M4") then
-                state.spindleDir = "M4"
-            elseif cleanLine:match("M5") then
-                state.spindleDir = "M5"
+            -- %f[%D] ends the number, so M30 is not read as M3
+            if not state.spindleDir then
+                local code = cleanLine:match("M0*([345])%f[%D]")
+                if code then state.spindleDir = "M" .. code end
             end
 
             -- Coolant
-            if cleanLine:match("M7") then
-                state.coolant = "M7"
-            elseif cleanLine:match("M8") then
-                state.coolant = "M8"
-            elseif cleanLine:match("M9") then
-                state.coolant = "M9"
+            if not state.coolant then
+                local code = cleanLine:match("M0*([789])%f[%D]")
+                if code then state.coolant = "M" .. code end
             end
 
             -- Feed rate
@@ -909,13 +947,27 @@ function RunFromHere()
 
             if x and not state.x then state.x = tonumber(x) end
             if y and not state.y then state.y = tonumber(y) end
-            if z and not state.z then state.z = tonumber(z) end
+            if z and not state.z and not state.zAtMachineHeight then
+                if cleanLine:match("G53") then
+                    state.zAtMachineHeight = true
+                else
+                    state.z = tonumber(z)
+                end
+            end
 
             -- Stop if we hit M30 or M2
             if cleanLine:match("M30") or cleanLine:match("M2%s") or cleanLine:match("M2$") then
                 break
             end
         end
+    end
+
+    state.spindleDir = state.spindleDir or "M5"
+    state.coolant = state.coolant or "M9"
+
+    -- The program loads its own tool when starting on a tool change line
+    if (lines[safeLine + 1] or ""):gsub("%(.*%)", ""):upper():match("M0*6%f[%D]") then
+        state.tool = nil
     end
 
     -- Build preview message (use cached lines table, +1 for 0-indexed to 1-indexed)
@@ -941,7 +993,9 @@ function RunFromHere()
         message = message .. string.format("• Work Offset: %s\n", state.workOffset)
     end
 
-    if state.x and state.y and state.z then
+    if state.zAtMachineHeight then
+        message = message .. "• Position: Z stays at the top, the program moves it down\n"
+    elseif state.x and state.y and state.z then
         message = message .. string.format("• Position: X%.4f Y%.4f Z%.4f\n", state.x, state.y, state.z)
     else
         message = message .. "• Position: ERROR - Missing coordinate data\n"
@@ -1001,7 +1055,7 @@ function RunFromHere()
     end
 
     -- Check for missing critical data
-    if not state.x or not state.y or not state.z then
+    if not state.zAtMachineHeight and not (state.x and state.y and state.z) then
         wx.wxMessageBox("Cannot run from here: Missing position data in gcode",
                        "Run From Here Error", wx.wxOK + wx.wxICON_ERROR)
         return true  -- Cancel
@@ -1033,7 +1087,13 @@ function RunFromHereExecute(state, safeLine)
 
     -- 2. Tool change if needed
     if state.tool and state.tool ~= mc.mcToolGetCurrent(inst) then
-        mc.mcCntlGcodeExecuteWait(inst, string.format("T%d M6", state.tool))
+        local rc = mc.mcCntlGcodeExecuteWait(inst, string.format("T%d M6", state.tool))
+        if rc ~= mc.MERROR_NOERROR or mc.mcToolGetCurrent(inst) ~= state.tool then
+            mc.mcCntlSetLastError(inst, "Run From Here stopped - tool change failed")
+            return
+        end
+    end
+    if state.tool then
         mc.mcCntlGcodeExecuteWait(inst, string.format("G43 H%d", state.tool))
     end
 
@@ -1048,6 +1108,12 @@ function RunFromHereExecute(state, safeLine)
     if state.spindleSpeed and state.spindleDir ~= "M5" then
         mc.mcCntlGcodeExecuteWait(inst, string.format("S%d %s", state.spindleSpeed, state.spindleDir))
         mc.mcCntlGcodeExecuteWait(inst, "G4 P2")  -- 2 second spindle ramp
+        local hAtSpeed = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT13)
+        if mc.mcSignalGetState(hAtSpeed) ~= 1 then
+            mc.mcSpindleSetDirection(inst, 0)
+            mc.mcCntlSetLastError(inst, "Run From Here stopped - spindle not at speed")
+            return
+        end
     end
 
     -- 5. Start coolant
@@ -1056,8 +1122,32 @@ function RunFromHereExecute(state, safeLine)
     end
 
     -- 6. Move to XY position
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G0 X%.4f Y%.4f", state.x, state.y))
+    if state.x and state.y then
+        mc.mcCntlGcodeExecuteWait(inst, string.format("G0 X%.4f Y%.4f", state.x, state.y))
+    end
 
+    -- 7-8. Lower Z, unless the program does it
+    if not state.zAtMachineHeight and not RunFromHerePlunge(state) then
+        mc.mcCntlGcodeExecuteWait(inst, "M5 M9")
+        mc.mcCntlSetLastError(inst, "Run From Here aborted")
+        return
+    end
+
+    -- 9. Set feed mode and feed rate
+    local feedCmd = "G1"
+    if state.feedRate then
+        feedCmd = string.format("G1 F%.1f", state.feedRate)
+    end
+    mc.mcCntlGcodeExecuteWait(inst, feedCmd)
+
+    -- 10. Jump to line and start cycle
+    mc.mcCntlSetGcodeLineNbr(inst, safeLine)
+    mc.mcCntlSetLastError(inst, string.format("Starting from line %d", safeLine + 1))
+    mc.mcCntlCycleStart(inst)
+end
+
+-- Ask how to lower Z to the program height. Returns false if the operator aborts
+function RunFromHerePlunge(state)
     -- 7. Show plunge confirmation dialog
     local currentZ = mc.mcAxisGetPos(inst, mc.Z_AXIS)
     local plungeMsg = string.format(
@@ -1107,9 +1197,7 @@ function RunFromHereExecute(state, safeLine)
     plungeDlg:Destroy()
 
     if plungeResult == wx.wxID_CANCEL then
-        mc.mcCntlGcodeExecuteWait(inst, "M5 M9")
-        mc.mcCntlSetLastError(inst, "Run From Here aborted")
-        return
+        return false
     end
 
     -- 8. Move to Z position (only if user chose to plunge)
@@ -1119,18 +1207,7 @@ function RunFromHereExecute(state, safeLine)
     else
         mc.mcCntlSetLastError(inst, "Starting at current Z height")
     end
-
-    -- 9. Set feed mode and feed rate
-    local feedCmd = "G1"
-    if state.feedRate then
-        feedCmd = string.format("G1 F%.1f", state.feedRate)
-    end
-    mc.mcCntlGcodeExecuteWait(inst, feedCmd)
-
-    -- 10. Jump to line and start cycle
-    mc.mcCntlSetGcodeLineNbr(inst, safeLine)
-    mc.mcCntlSetLastError(inst, string.format("Starting from line %d", safeLine + 1))
-    mc.mcCntlCycleStart(inst)
+    return true
 end
 
 function CycleStart()
@@ -2205,6 +2282,12 @@ SpindleToolSettleTimer:Connect(wx.wxEVT_TIMER, function(event)
     SpindleToolCheckAfterSettle()
 end)
 
+function SafeToReleaseTool()
+    local spindleStopped = mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.ISIG_INPUT14)) == 1
+    local axesStill = mc.mcCntlIsStill(inst) == 1
+    return spindleStopped and axesStill
+end
+
 -- Main spindle tool dialog function - stateless design
 function SpindleToolDialog()
     local buttonState = mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.ISIG_INPUT8))
@@ -2214,6 +2297,11 @@ function SpindleToolDialog()
         -- Button LOW - ensure clamp closed and check tool
         local clampWasOpen = mc.mcSignalGetState(hClamp) == 1
         mc.mcSignalSetState(hClamp, 0)
+
+        -- Button press was refused during a program: don't ask for the tool or change offsets
+        if not clampWasOpen and mc.mcCntlGetState(inst) ~= mc.MC_STATE_IDLE then
+            return
+        end
         
         -- Always restart the timer when button is LOW
         SpindleToolSettleTimer:Stop()  -- Cancel any pending timer
@@ -2223,6 +2311,11 @@ function SpindleToolDialog()
         SpindleToolSettleTimer:Start(delay, wx.wxTIMER_ONE_SHOT)
         
     else
+        if not SafeToReleaseTool() then
+            mc.mcCntlSetLastError(inst, "Tool release blocked - spindle or axes still moving")
+            return
+        end
+
         -- Button HIGH - open clamp and cancel pending check
         mc.mcSignalSetState(hClamp, 1)
         SpindleToolSettleTimer:Stop()
@@ -3251,7 +3344,11 @@ function ProcessDeferredGCode()
 
     if filePath and filePath ~= "" then
         local inst = mc.mcGetInstance()
-        mc.mcCntlLoadGcodeFile(inst, filePath)
+        local rc = mc.mcCntlLoadGcodeFile(inst, filePath)
+        if rc ~= mc.MERROR_NOERROR then
+            mc.mcCntlSetLastError(inst, string.format("Program not started - could not load %s (error %d)", filePath, rc))
+            return
+        end
         CycleStartGCode()
     end
 end
@@ -4110,6 +4207,17 @@ end
 
 
 
+if MachineLog then
+    MachineLog.Start()
+    MachineLog.TrackActions({
+        "CycleStart", "CycleStop", "RecoverThenReset", "RefAllHome", "ToggleSpindle",
+        "MachinePark", "ReturnToMachineZero", "TargetMove", "MeasureCurrentTool", "SelectToolDialog",
+        "DeployVirtual", "SetWorkOffset", "CancelG68", "SetCenter", "ToggleHeightOffset",
+        "ToggleSoftLimits", "KeyboardInputsToggle", "ToggleAuxOutput", "ToggleAutomation",
+        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "MaintenanceDialog"
+    })
+end
+
 --Must be at the END of the script
 UIUpdateTimer = wx.wxTimer()
 UIUpdateTimer:Connect(wx.wxEVT_TIMER, function(event)
@@ -4117,5 +4225,6 @@ UIUpdateTimer:Connect(wx.wxEVT_TIMER, function(event)
     UpdateUIStates()
     UpdateDynamicLabels()
     ButtonEnable()
+    if MachineLog then MachineLog.Poll() end
 end)
 UIUpdateTimer:Start(100)

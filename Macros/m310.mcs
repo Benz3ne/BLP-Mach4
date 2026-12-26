@@ -1,4 +1,6 @@
 function m310()
     local inst = mc.mcGetInstance()
-    return ProbeScripts.M310_ProbeToolHeight(inst) or mc.MERROR_NOERROR
+    local rc, message = ProbeScripts.M310_ProbeToolHeight(inst)
+    if not rc then error(message) end
+    return rc
 end
