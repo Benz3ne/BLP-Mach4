@@ -875,11 +875,12 @@ function RunFromHere()
     -- Collect machine state from gcode
     local state = {
         x = nil, y = nil, z = nil,
+        zAtMachineHeight = false,  -- true if the last Z move was G53 (tool is clear of the part)
         tool = nil,
         spindleSpeed = nil,
-        spindleDir = "M5",
+        spindleDir = nil,
         feedRate = nil,
-        coolant = "M9",
+        coolant = nil,
         workOffset = nil
     }
 
@@ -901,21 +902,16 @@ function RunFromHere()
                 if speed then state.spindleSpeed = tonumber(speed) end
             end
 
-            if cleanLine:match("M3") then
-                state.spindleDir = "M3"
-            elseif cleanLine:match("M4") then
-                state.spindleDir = "M4"
-            elseif cleanLine:match("M5") then
-                state.spindleDir = "M5"
+            -- %f[%D] ends the number, so M30 is not read as M3
+            if not state.spindleDir then
+                local code = cleanLine:match("M0*([345])%f[%D]")
+                if code then state.spindleDir = "M" .. code end
             end
 
             -- Coolant
-            if cleanLine:match("M7") then
-                state.coolant = "M7"
-            elseif cleanLine:match("M8") then
-                state.coolant = "M8"
-            elseif cleanLine:match("M9") then
-                state.coolant = "M9"
+            if not state.coolant then
+                local code = cleanLine:match("M0*([789])%f[%D]")
+                if code then state.coolant = "M" .. code end
             end
 
             -- Feed rate
@@ -936,13 +932,27 @@ function RunFromHere()
 
             if x and not state.x then state.x = tonumber(x) end
             if y and not state.y then state.y = tonumber(y) end
-            if z and not state.z then state.z = tonumber(z) end
+            if z and not state.z and not state.zAtMachineHeight then
+                if cleanLine:match("G53") then
+                    state.zAtMachineHeight = true
+                else
+                    state.z = tonumber(z)
+                end
+            end
 
             -- Stop if we hit M30 or M2
             if cleanLine:match("M30") or cleanLine:match("M2%s") or cleanLine:match("M2$") then
                 break
             end
         end
+    end
+
+    state.spindleDir = state.spindleDir or "M5"
+    state.coolant = state.coolant or "M9"
+
+    -- The program loads its own tool when starting on a tool change line
+    if (lines[safeLine + 1] or ""):gsub("%(.*%)", ""):upper():match("M0*6%f[%D]") then
+        state.tool = nil
     end
 
     -- Build preview message (use cached lines table, +1 for 0-indexed to 1-indexed)
@@ -968,7 +978,9 @@ function RunFromHere()
         message = message .. string.format("• Work Offset: %s\n", state.workOffset)
     end
 
-    if state.x and state.y and state.z then
+    if state.zAtMachineHeight then
+        message = message .. "• Position: Z stays at the top, the program moves it down\n"
+    elseif state.x and state.y and state.z then
         message = message .. string.format("• Position: X%.4f Y%.4f Z%.4f\n", state.x, state.y, state.z)
     else
         message = message .. "• Position: ERROR - Missing coordinate data\n"
@@ -1028,7 +1040,7 @@ function RunFromHere()
     end
 
     -- Check for missing critical data
-    if not state.x or not state.y or not state.z then
+    if not state.zAtMachineHeight and not (state.x and state.y and state.z) then
         wx.wxMessageBox("Cannot run from here: Missing position data in gcode",
                        "Run From Here Error", wx.wxOK + wx.wxICON_ERROR)
         return true  -- Cancel
@@ -1065,6 +1077,8 @@ function RunFromHereExecute(state, safeLine)
             mc.mcCntlSetLastError(inst, "Run From Here stopped - tool change failed")
             return
         end
+    end
+    if state.tool then
         mc.mcCntlGcodeExecuteWait(inst, string.format("G43 H%d", state.tool))
     end
 
@@ -1093,8 +1107,32 @@ function RunFromHereExecute(state, safeLine)
     end
 
     -- 6. Move to XY position
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G0 X%.4f Y%.4f", state.x, state.y))
+    if state.x and state.y then
+        mc.mcCntlGcodeExecuteWait(inst, string.format("G0 X%.4f Y%.4f", state.x, state.y))
+    end
 
+    -- 7-8. Lower Z, unless the program does it
+    if not state.zAtMachineHeight and not RunFromHerePlunge(state) then
+        mc.mcCntlGcodeExecuteWait(inst, "M5 M9")
+        mc.mcCntlSetLastError(inst, "Run From Here aborted")
+        return
+    end
+
+    -- 9. Set feed mode and feed rate
+    local feedCmd = "G1"
+    if state.feedRate then
+        feedCmd = string.format("G1 F%.1f", state.feedRate)
+    end
+    mc.mcCntlGcodeExecuteWait(inst, feedCmd)
+
+    -- 10. Jump to line and start cycle
+    mc.mcCntlSetGcodeLineNbr(inst, safeLine)
+    mc.mcCntlSetLastError(inst, string.format("Starting from line %d", safeLine + 1))
+    mc.mcCntlCycleStart(inst)
+end
+
+-- Ask how to lower Z to the program height. Returns false if the operator aborts
+function RunFromHerePlunge(state)
     -- 7. Show plunge confirmation dialog
     local currentZ = mc.mcAxisGetPos(inst, mc.Z_AXIS)
     local plungeMsg = string.format(
@@ -1144,9 +1182,7 @@ function RunFromHereExecute(state, safeLine)
     plungeDlg:Destroy()
 
     if plungeResult == wx.wxID_CANCEL then
-        mc.mcCntlGcodeExecuteWait(inst, "M5 M9")
-        mc.mcCntlSetLastError(inst, "Run From Here aborted")
-        return
+        return false
     end
 
     -- 8. Move to Z position (only if user chose to plunge)
@@ -1156,18 +1192,7 @@ function RunFromHereExecute(state, safeLine)
     else
         mc.mcCntlSetLastError(inst, "Starting at current Z height")
     end
-
-    -- 9. Set feed mode and feed rate
-    local feedCmd = "G1"
-    if state.feedRate then
-        feedCmd = string.format("G1 F%.1f", state.feedRate)
-    end
-    mc.mcCntlGcodeExecuteWait(inst, feedCmd)
-
-    -- 10. Jump to line and start cycle
-    mc.mcCntlSetGcodeLineNbr(inst, safeLine)
-    mc.mcCntlSetLastError(inst, string.format("Starting from line %d", safeLine + 1))
-    mc.mcCntlCycleStart(inst)
+    return true
 end
 
 function CycleStart()

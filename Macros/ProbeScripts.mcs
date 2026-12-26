@@ -294,10 +294,10 @@ function ProbeScripts.SingleTapCalibrate(inst, feedrate, probeZ)
     end
 
     -- Double tap all four sides
-    doubleResults["+X"] = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    doubleResults["-X"] = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
-    doubleResults["+Y"] = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    doubleResults["-Y"] = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    doubleResults["+X"] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    doubleResults["-X"] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
+    doubleResults["+Y"] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    doubleResults["-Y"] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
     
     -- Calculate and move to center
     local centerX = (doubleResults["+X"] + doubleResults["-X"]) / 2
@@ -306,17 +306,17 @@ function ProbeScripts.SingleTapCalibrate(inst, feedrate, probeZ)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F100", centerX, centerY))
 
     if probeZ then
-        doubleResults["-Z"] = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+        doubleResults["-Z"] = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, nil, false, nil)
     end
 
     -- Single tap probe calibration moves
     for cycle = 1, 3 do
-        singleResults["+X"][cycle] = ProbeScripts.Probe(inst, 1, false, true, nil, feedrate, true, nil)
-        singleResults["-X"][cycle] = ProbeScripts.Probe(inst, 2, false, true, nil, feedrate, true, nil)
-        singleResults["+Y"][cycle] = ProbeScripts.Probe(inst, 3, false, true, nil, feedrate, true, nil)
-        singleResults["-Y"][cycle] = ProbeScripts.Probe(inst, 4, false, true, nil, feedrate, true, nil)
+        singleResults["+X"][cycle] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, feedrate, true, nil)
+        singleResults["-X"][cycle] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, feedrate, true, nil)
+        singleResults["+Y"][cycle] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, feedrate, true, nil)
+        singleResults["-Y"][cycle] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, feedrate, true, nil)
         if probeZ then
-            singleResults["-Z"][cycle] = ProbeScripts.Probe(inst, 5, false, true, nil, feedrate, true, nil)
+            singleResults["-Z"][cycle] = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, feedrate, true, nil)
         end
     end
 
@@ -383,6 +383,17 @@ function ProbeScripts.Probe(inst, direction, setDatum, returnToStart, maxTravel,
     end
     
     return edgeValue, probeSuccess == 1
+end
+
+
+-- Same as Probe, but stops the script on a miss so a false 0 is never used as a measurement
+function ProbeScripts.ProbeOrStop(inst, direction, ...)
+    local edge, success = ProbeScripts.Probe(inst, direction, ...)
+    if not success then
+        local directionNames = {"+X", "-X", "+Y", "-Y", "-Z"}
+        error(string.format("Probe stopped - no clean contact probing %s", directionNames[direction]), 0)
+    end
+    return edge
 end
 
 
@@ -3403,15 +3414,15 @@ function ProbeScripts.RegisterFixtureBores(inst)
     mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z-0.05")
     if not ProbeScripts.ProtectedMove(inst, "mach", spindleTargetX, spindleTargetY, nil, 300) then return false end
 
-    doubleResults["-Z"] = ProbeScripts.Probe(inst, 5, false, false, nil, nil, false, nil)
+    doubleResults["-Z"] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, nil, false, nil)
     local boreBottomZ = doubleResults["-Z"]
     mc.mcCntlGcodeExecuteWait(inst, "G91 G0 Z0.25")
     centeringHeightMachine = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
 
-    doubleResults["+X"] = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    doubleResults["-X"] = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
-    doubleResults["+Y"] = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    doubleResults["-Y"] = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    doubleResults["+X"] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    doubleResults["-X"] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
+    doubleResults["+Y"] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    doubleResults["-Y"] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
 
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
     local leftBoreCenterY = (doubleResults["+Y"] + doubleResults["-Y"]) / 2
@@ -3420,11 +3431,11 @@ function ProbeScripts.RegisterFixtureBores(inst)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
     for cycle = 1, 3 do
-        singleResults["+X"][cycle] = ProbeScripts.Probe(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["-X"][cycle] = ProbeScripts.Probe(inst, 2, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["+Y"][cycle] = ProbeScripts.Probe(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["-Y"][cycle] = ProbeScripts.Probe(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["-Z"][cycle] = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["+X"][cycle] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-X"][cycle] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["+Y"][cycle] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-Y"][cycle] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-Z"][cycle] = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     end
     for direction, singles in pairs(singleResults) do
         local sum = 0
@@ -3437,7 +3448,7 @@ function ProbeScripts.RegisterFixtureBores(inst)
 
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", boreBottomZ + 1))
     if not ProbeScripts.ProtectedMove(inst, "inc", 0.6, nil, nil, 200) then return false end
-    local leftSurfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
+    local leftSurfaceZ = ProbeScripts.ProbeOrStop(inst, 5, true, true, nil, nil, false, nil)
     if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 200) then return false end
 
     -- ========== FIXTURE ID (if it has one) ==========
@@ -3448,7 +3459,7 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local fixtureIDBits = {}
     for i = 1, 10 do
         if not ProbeScripts.ProtectedMove(inst, "work", 0, 1.0 + (i - 1) * 0.5, nil, 200) then return false end
-        local holeZ = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        local holeZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
         fixtureIDBits[i] = ((holeZ - calibrationOffsets["-Z"]) < ID_HOLE_DEPTH_THRESHOLD) and 1 or 0
     end
     local fixtureID = nil
@@ -3470,12 +3481,12 @@ function ProbeScripts.RegisterFixtureBores(inst)
     if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 300) then return false end
     if not ProbeScripts.ProtectedMove(inst, "mach", nil, nil, centeringHeightMachine) then return false end
 
-    local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
+    local xEdge1 = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    local xEdge2 = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
     local rightBoreCenterX = (xEdge1 + xEdge2) / 2
     local rightBoreDiameterX = xEdge1 - xEdge2
-    local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    local yEdge1 = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    local yEdge2 = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
     local rightBoreCenterY = (yEdge1 + yEdge2) / 2
     local rightBoreDiameterY = yEdge1 - yEdge2
 
@@ -3489,7 +3500,7 @@ function ProbeScripts.RegisterFixtureBores(inst)
     -- See ProbeKeys for the full rationale (G68 can't correct a Z tilt).
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
     if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
-    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    local rightSurfaceZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, nil, false, nil)
     if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
 
     local halfZError = rightSurfaceZ / 2
@@ -3758,13 +3769,13 @@ function ProbeScripts.ProbeKeys(inst)
 
     -- Helper for bore center probing
     local function probeBoreCenter()
-        local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-        local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
+        local xEdge1 = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+        local xEdge2 = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
         local centerX = (xEdge1 + xEdge2) / 2
         local diameterX = xEdge1 - xEdge2
 
-        local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-        local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+        local yEdge1 = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+        local yEdge2 = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
         local centerY = (yEdge1 + yEdge2) / 2
         local diameterY = yEdge1 - yEdge2
 
@@ -3853,7 +3864,7 @@ function ProbeScripts.ProbeKeys(inst)
                 if not ProbeScripts.ProtectedMove(inst, "work", xPosition, yPos, nil) then return false end
             end
 
-            local xEdge = ProbeScripts.Probe(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+            local xEdge = ProbeScripts.ProbeOrStop(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
             local offsetKey = direction == 1 and "+X" or "-X"
             xEdge = xEdge - calibrationOffsets[offsetKey]
             xMeasurements[i] = xEdge
@@ -3882,7 +3893,7 @@ function ProbeScripts.ProbeKeys(inst)
                 ProbeScripts.PauseContext = string.format("Probe Keys %s: key %d %s side, extra front Y%.2f", pianoName or "", pianoKey, sideName, yPos)
                 if not ProbeScripts.ProtectedMove(inst, "work", xPosition, yPos, nil) then return false end
 
-                local xEdge = ProbeScripts.Probe(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+                local xEdge = ProbeScripts.ProbeOrStop(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
                 local offsetKey = direction == 1 and "+X" or "-X"
                 xEdge = xEdge - calibrationOffsets[offsetKey]
 
@@ -3913,7 +3924,7 @@ function ProbeScripts.ProbeKeys(inst)
                 ProbeScripts.PauseContext = string.format("Probe Keys %s: key %d %s side, extra back Y%.2f", pianoName or "", pianoKey, sideName, yPos)
                 if not ProbeScripts.ProtectedMove(inst, "work", xPosition, yPos, nil) then return false end
 
-                local xEdge = ProbeScripts.Probe(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+                local xEdge = ProbeScripts.ProbeOrStop(inst, direction, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
                 local offsetKey = direction == 1 and "+X" or "-X"
                 xEdge = xEdge - calibrationOffsets[offsetKey]
 
@@ -4008,7 +4019,7 @@ function ProbeScripts.ProbeKeys(inst)
     -- ========== LEFT BORE CALIBRATION ==========
 
     -- Probe down to find bore bottom
-    doubleResults["-Z"] = ProbeScripts.Probe(inst, 5, false, false, nil, nil, false, nil)
+    doubleResults["-Z"] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, nil, false, nil)
     local boreBottomZ = doubleResults["-Z"]
 
     -- Move up 0.25" and note position
@@ -4016,10 +4027,10 @@ function ProbeScripts.ProbeKeys(inst)
     centeringHeightMachine = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
 
     -- Double tap all four sides
-    doubleResults["+X"] = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    doubleResults["-X"] = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
-    doubleResults["+Y"] = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    doubleResults["-Y"] = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    doubleResults["+X"] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    doubleResults["-X"] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
+    doubleResults["+Y"] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    doubleResults["-Y"] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
 
     -- Calculate and move to center
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
@@ -4030,11 +4041,11 @@ function ProbeScripts.ProbeKeys(inst)
 
     -- Single tap calibration for +X, -X, +Y, -Y, -Z
     for cycle = 1, 3 do
-        singleResults["+X"][cycle] = ProbeScripts.Probe(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["-X"][cycle] = ProbeScripts.Probe(inst, 2, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["+Y"][cycle] = ProbeScripts.Probe(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["-Y"][cycle] = ProbeScripts.Probe(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-        singleResults["-Z"][cycle] = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["+X"][cycle] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-X"][cycle] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["+Y"][cycle] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-Y"][cycle] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        singleResults["-Z"][cycle] = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     end
 
     -- Calculate calibration offsets
@@ -4053,7 +4064,7 @@ function ProbeScripts.ProbeKeys(inst)
     -- Move out of bore and probe surface for Z datum
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", boreBottomZ + 1))
     if not ProbeScripts.ProtectedMove(inst, "inc", 0.6, nil, nil, 200) then return false end
-    local surfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
+    local surfaceZ = ProbeScripts.ProbeOrStop(inst, 5, true, true, nil, nil, false, nil)
 
     -- Move back to bore center
     if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 200) then return false end
@@ -4065,7 +4076,7 @@ function ProbeScripts.ProbeKeys(inst)
     for i = 1, 10 do
         local yPos = 1.0 + (i - 1) * 0.5
         if not ProbeScripts.ProtectedMove(inst, "work", 0, yPos, nil, 200) then return false end
-        local holeZ = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        local holeZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
         holeZ = holeZ - calibrationOffsets["-Z"]
 
         local bitValue = (holeZ < ID_HOLE_DEPTH_THRESHOLD) and 1 or 0
@@ -4122,7 +4133,7 @@ function ProbeScripts.ProbeKeys(inst)
     -- "split the error from the center" logic used for X below.
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
     if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
-    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    local rightSurfaceZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, nil, false, nil)
     if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
 
     local halfZError = rightSurfaceZ / 2
@@ -4171,7 +4182,7 @@ function ProbeScripts.ProbeKeys(inst)
     if not ProbeScripts.ProtectedMove(inst, "work", KEY_26_X, 0, nil, 300) then return false end
 
     -- Probe key surface
-    local keyZ = ProbeScripts.Probe(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
+    local keyZ = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
     keyZ = keyZ - calibrationOffsets["-Z"]
 
     -- Move to left of key and front Y position
@@ -4183,14 +4194,14 @@ function ProbeScripts.ProbeKeys(inst)
     if not ProbeScripts.ProtectedMove(inst, "work", nil, nil, detectProbeZ) then return false end
 
     -- Probe +X to find left edge at front
-    local frontEdgeX = ProbeScripts.Probe(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+    local frontEdgeX = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     frontEdgeX = frontEdgeX - calibrationOffsets["+X"]
 
     -- Move to tail Y position
     if not ProbeScripts.ProtectedMove(inst, "work", nil, TAIL_Y, nil) then return false end
 
     -- Probe +X to find left edge at tail
-    local tailEdgeX = ProbeScripts.Probe(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+    local tailEdgeX = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     tailEdgeX = tailEdgeX - calibrationOffsets["+X"]
 
     -- Calculate shoulder width
@@ -4270,7 +4281,7 @@ function ProbeScripts.ProbeKeys(inst)
             end
         end
 
-        local zHeight = ProbeScripts.Probe(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
+        local zHeight = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
         zHeight = zHeight - calibrationOffsets["-Z"]
 
         table.insert(sampleZHeights, zHeight)
@@ -4347,7 +4358,7 @@ function ProbeScripts.ProbeKeys(inst)
         end
 
         -- Probe +Y direction with single tap calibration
-        local yFront = ProbeScripts.Probe(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        local yFront = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
         yFront = yFront - calibrationOffsets["+Y"]
 
         -- Find which TEST_KEY entry corresponds to this keyIndex
@@ -4466,7 +4477,7 @@ function ProbeScripts.ProbeKeys(inst)
             end
 
             -- Single tap -Y with calibration
-            local yBack = ProbeScripts.Probe(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+            local yBack = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
             yBack = yBack - calibrationOffsets["-Y"]
             table.insert(shoulderYBackValues, yBack)
 
@@ -5008,7 +5019,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
 
     -- Probe down to find bore bottom
     local doubleResults = {}
-    doubleResults["-Z"] = ProbeScripts.Probe(inst, 5, false, false, nil, nil, false, nil)
+    doubleResults["-Z"] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, nil, false, nil)
     local boreBottomZ = doubleResults["-Z"]
 
     -- Move up 0.25" and note position for centering
@@ -5016,10 +5027,10 @@ function ProbeScripts.InitialKeytopTrim(inst)
     centeringHeightMachine = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
 
     -- Double tap all four sides for centering
-    doubleResults["+X"] = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    doubleResults["-X"] = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
-    doubleResults["+Y"] = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    doubleResults["-Y"] = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    doubleResults["+X"] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    doubleResults["-X"] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
+    doubleResults["+Y"] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    doubleResults["-Y"] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
 
     -- Calculate and move to center
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
@@ -5029,7 +5040,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
     -- Single tap calibration for -Z (only direction we need for key probing)
-    local singleZResult = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+    local singleZResult = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     calibrationOffsets["-Z"] = singleZResult - doubleResults["-Z"]
 
     -- Set XY datum at bore center
@@ -5041,7 +5052,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     if not ProbeScripts.ProtectedMove(inst, "inc", 0.6, nil, nil, 200) then
         return false
     end
-    local surfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
+    local surfaceZ = ProbeScripts.ProbeOrStop(inst, 5, true, true, nil, nil, false, nil)
     mc.mcCntlSetLastError(inst, string.format("Left bore center: X%.4f Y%.4f  (diameter X%.4f Y%.4f)  surfaceZ=%.4f",
         leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, surfaceZ))
 
@@ -5059,13 +5070,13 @@ function ProbeScripts.InitialKeytopTrim(inst)
     end
 
     -- Probe bore center
-    local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
+    local xEdge1 = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    local xEdge2 = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
     local rightBoreCenterX = (xEdge1 + xEdge2) / 2
     local rightBoreDiameterX = xEdge1 - xEdge2
 
-    local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    local yEdge1 = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    local yEdge2 = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
     local rightBoreCenterY = (yEdge1 + yEdge2) / 2
     local rightBoreDiameterY = yEdge1 - yEdge2
 
@@ -5085,7 +5096,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- "split the error from the center" logic used for X below.
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
     if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
-    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    local rightSurfaceZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, nil, false, nil)
     if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
 
     local halfZError = rightSurfaceZ / 2
@@ -5143,7 +5154,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
         end
 
         -- Single tap probe with calibration
-        local zHeight = ProbeScripts.Probe(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
+        local zHeight = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
         zHeight = zHeight - calibrationOffsets["-Z"]
 
         table.insert(sampleZHeights, zHeight)
@@ -5413,13 +5424,13 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
     -- Helper function for bore center probing
     local function probeBoreCenter(boreName)
-        local xEdge1 = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-        local xEdge2 = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
+        local xEdge1 = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+        local xEdge2 = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
         local centerX = (xEdge1 + xEdge2) / 2
         local diameterX = xEdge1 - xEdge2
 
-        local yEdge1 = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-        local yEdge2 = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+        local yEdge1 = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+        local yEdge2 = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
         local centerY = (yEdge1 + yEdge2) / 2
         local diameterY = yEdge1 - yEdge2
 
@@ -5459,7 +5470,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
     -- Probe down to find bore bottom
     local doubleResults = {}
-    doubleResults["-Z"] = ProbeScripts.Probe(inst, 5, false, false, nil, nil, false, nil)
+    doubleResults["-Z"] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, nil, false, nil)
     local boreBottomZ = doubleResults["-Z"]
 
     -- Move up 0.25" and note position
@@ -5467,10 +5478,10 @@ function ProbeScripts.FinalKeytopShaping(inst)
     centeringHeightMachine = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
 
     -- Double tap all four sides for centering
-    doubleResults["+X"] = ProbeScripts.Probe(inst, 1, false, true, nil, nil, false, nil)
-    doubleResults["-X"] = ProbeScripts.Probe(inst, 2, false, true, nil, nil, false, nil)
-    doubleResults["+Y"] = ProbeScripts.Probe(inst, 3, false, true, nil, nil, false, nil)
-    doubleResults["-Y"] = ProbeScripts.Probe(inst, 4, false, true, nil, nil, false, nil)
+    doubleResults["+X"] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
+    doubleResults["-X"] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
+    doubleResults["+Y"] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
+    doubleResults["-Y"] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
 
     -- Calculate and move to center
     local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
@@ -5480,7 +5491,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
     -- Single tap calibration for -Z only
-    local singleZResult = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+    local singleZResult = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     calibrationOffsets["-Z"] = singleZResult - doubleResults["-Z"]
 
     writeReport("Single-tap calibration offset:")
@@ -5497,7 +5508,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     if not ProbeScripts.ProtectedMove(inst, "inc", 0.6, nil, nil, 200) then
         return false
     end
-    local surfaceZ = ProbeScripts.Probe(inst, 5, true, true, nil, nil, false, nil)
+    local surfaceZ = ProbeScripts.ProbeOrStop(inst, 5, true, true, nil, nil, false, nil)
     writeReport(string.format("Surface Z datum set at: %.4f", surfaceZ))
 
     -- Move back to bore center (0,0)
@@ -5515,7 +5526,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
         if not ProbeScripts.ProtectedMove(inst, "work", 0, yPos, nil, 200) then
             return false
         end
-        local holeZ = ProbeScripts.Probe(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+        local holeZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
         holeZ = holeZ - calibrationOffsets["-Z"]
 
         local bitValue = (holeZ < ID_HOLE_DEPTH_THRESHOLD) and 1 or 0
@@ -5576,7 +5587,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- "split the error from the center" logic used for X below.
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
     if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
-    local rightSurfaceZ = ProbeScripts.Probe(inst, 5, false, true, nil, nil, false, nil)
+    local rightSurfaceZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, nil, false, nil)
     if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
 
     local halfZError = rightSurfaceZ / 2
