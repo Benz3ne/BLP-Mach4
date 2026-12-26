@@ -15,6 +15,7 @@
 
 function m213()
     local inst = mc.mcGetInstance()
+    ProbeScripts.StopIfNotHomed(inst)
 
     -- ── 1. Save current positions ────────────────────────────────────────────
     local startXMach = mc.mcAxisGetMachinePos(inst, mc.X_AXIS)

@@ -776,6 +776,16 @@ function AllAxesHomed()
        and mc.mcAxisIsHomed(inst, mc.Z_AXIS) == 1
 end
 
+-- Returns true if X, Y and Z are homed, otherwise tells the operator to press Home
+function RequireHomed()
+    if AllAxesHomed() then return true end
+
+    local message = "Machine is not homed - press Home first"
+    mc.mcCntlSetLastError(inst, message)
+    wx.wxMessageBox(message, "Not Homed", wx.wxOK + wx.wxICON_WARNING)
+    return false
+end
+
 -- Ref all axes: call with RunWithPLC(RefAllHome)
 function RefAllHome()
     mc.mcAxisDerefAll(inst)  
@@ -803,6 +813,7 @@ end
 
 -- Go To Work Zero() function.
 function GoToWorkZero()
+    if not RequireHomed() then return end
     mc.mcCntlMdiExecute(inst, "G00 X0 Y0")--Without Z moves
     --mc.mcCntlMdiExecute(inst, "G00 G53 Z0\nG00 X0 Y0 A0\nG00 Z0")--With Z moves
 end
@@ -1225,6 +1236,8 @@ function CycleStart()
             return
         end
 
+        if not RequireHomed() then return end
+
         -- Check work offset mismatch (only for main tab, not MDI)
         local tabNum = tonumber(tab) or -1
         local tabG_MdioneNum = tonumber(tabG_Mdione) or -1
@@ -1424,6 +1437,8 @@ function CycleStartGCode()
         mc.mcCntlCycleStart(inst)
         return
     end
+
+    if not RequireHomed() then return end
 
     -- Always run GCode, never MDI
     mc.mcCntlCycleStart(inst)
@@ -1979,6 +1994,7 @@ end
 -- If tool loaded: Z then X then Y (sequential for safety)
 -- If no tool (T0): Z then X and Y together
 function MachinePark()
+    if not RequireHomed() then return end
     local xMin = mc.mcAxisGetSoftlimitMin(inst, mc.X_AXIS)
     local yMax = mc.mcAxisGetSoftlimitMax(inst, mc.Y_AXIS)
     local parkX = xMin + 1
@@ -1999,6 +2015,7 @@ end
 
 -- Return to Machine Zero function - Rapids Z to safe height, then XY to machine zero
 function ReturnToMachineZero()
+    if not RequireHomed() then return end
     mc.mcCntlMdiExecute(inst, "G00 G53 Z0\nG00 G53 X0 Y0")
 end
 
