@@ -7,16 +7,17 @@
 --
 -- Trim, Probe, Shape and Set G55 run the same macros as before (M210, M208, M211, M218).
 -- Make works out the toolpaths here with KeyToolpaths.lua and writes the half's .tap file.
+-- View toolpath in 3D opens ToolpathView.lua in its own window.
 
 local KeyCutting = {}
 
 local ROOT = "C:\\Mach4Hobby\\Profiles\\BLP\\"
 local LOGS = ROOT .. "Logs\\"
 local NEW_PIANO = "New piano"                      -- picker entry that shows a blank job
-local QUEUED_FILE = "FinalShapingWithBlowOff.tap"   -- what M211 queues: the .tap plus blow-off
 
 dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle and shoulder math
 local KeyToolpaths = dofile(ROOT .. "Scripts\\KeyToolpaths.lua")
+local ToolpathView = dofile(ROOT .. "Scripts\\ToolpathView.lua")
 
 local inst = mc.mcGetInstance()
 
@@ -24,10 +25,12 @@ local inst = mc.mcGetInstance()
 -- ---------- Settings ----------
 
 local REFRESH_MS = 500
+local TAP_MS = 50                   -- from a tap to its action
 local FILE_CHECK_SECONDS = 2
 
 -- Fixture and keytop geometry, in inches (G55)
-local FIRST_KEY_X, KEY_SPACING, KEYS_PER_HALF = 1.75, 1.7, 26
+local FIRST_KEY_X, KEY_SPACING, KEYS_PER_HALF =
+    ToolpathView.FIRST_KEY_X, ToolpathView.KEY_SPACING, ToolpathView.KEYS_PER_HALF
 local DATUM_Y = -1.25               -- shoulder length and key rotation start here
 local FRONT_Y = -1.351              -- front edge of the finished keytop
 local TAIL_Y = 5.2
@@ -59,17 +62,6 @@ local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
     blue = "#1F5FBF", green = "#1E8449", amber = "#B9770E", red = "#C0392B", gray = "#9AA3AB",
     keyWaiting = "#E3E6E9", keyProbed = "#BBD3F2", keyGood = "#BFE5CB", keyBad = "#F5B7B1",
-    outline = "#3B4651", probe = "#D35400",
-}
-
-local TOOL_COLOR = {
-    [15] = "#8E9AA6", [19] = "#1F5FBF", [16] = "#7D3C98", [13] = "#C0392B",
-    [17] = "#A6ACAF", [11] = "#148F77", [12] = "#B7950B", [18] = "#6E2C00",
-}
-
-local TOOL_LABEL = {
-    [15] = "Top rough", [19] = "Top finish", [16] = "Corners", [13] = "Chamfer",
-    [17] = "Front rough", [11] = "Front left", [12] = "Front right", [18] = "Underpass",
 }
 
 
@@ -256,69 +248,6 @@ end
 
 -- ---------- Toolpaths ----------
 
-local function titleCase(text)
-    return text:lower():gsub("^%l", string.upper)
-end
-
--- Reads a posted .tap into operations. Each cutting move is {x1, y1, x2, y2} and is
--- filed under the key position(s) it passes, so the drawing only visits what is visible.
-local function readToolpath(path)
-    local operations, current = {}, nil
-    local shoulder, lipFillet       -- only in files made by KeyToolpaths.lua
-    local x, y, motion, lineNumber = 0, 0, 0, 0
-
-    local function addMove(x1, y1, x2, y2)
-        local first = math.floor((math.min(x1, x2) - FIRST_KEY_X) / KEY_SPACING + 0.5) + 1
-        local last = math.floor((math.max(x1, x2) - FIRST_KEY_X) / KEY_SPACING + 0.5) + 1
-        for position = first, last do
-            current.moves[position] = current.moves[position] or {}
-            table.insert(current.moves[position], {x1, y1, x2, y2})
-        end
-    end
-
-    for line in io.lines(path) do
-        lineNumber = lineNumber + 1
-        local comment = line:match("^%(([^()]*)%)")
-        if comment then
-            -- "(L TOP FACE FINISH)" starts an operation; "(T19 D=0.228 ...)" describes a tool
-            shoulder = shoulder or tonumber(comment:match("SHOULDER=([%d.]+)"))
-            lipFillet = lipFillet or tonumber(comment:match("LIP=([%d.]+)"))
-            local name = comment:match("^[LU] (.+)")
-            if name then
-                current = {name = titleCase(name), firstLine = lineNumber, moves = {}}
-                table.insert(operations, current)
-            end
-        elseif current and not line:find("G53") then
-            current.tool = current.tool or tonumber(line:match("T(%d+) M6"))
-            for code in line:gmatch("G(%d+)") do
-                if tonumber(code) <= 3 then motion = tonumber(code) end
-            end
-            local newX = tonumber(line:match("X(%-?[%d.]+)")) or x
-            local newY = tonumber(line:match("Y(%-?[%d.]+)")) or y
-            local i, j = line:match("I(%-?[%d.]+)"), line:match("J(%-?[%d.]+)")
-            if motion == 1 and (newX ~= x or newY ~= y) then
-                addMove(x, y, newX, newY)
-            elseif motion >= 2 and i and j then
-                local cx, cy = x + tonumber(i), y + tonumber(j)
-                local radius = math.sqrt((x - cx) ^ 2 + (y - cy) ^ 2)
-                local from, to = math.atan(y - cy, x - cx), math.atan(newY - cy, newX - cx)
-                if motion == 2 and to >= from then to = to - 2 * math.pi end
-                if motion == 3 and to <= from then to = to + 2 * math.pi end
-                local pieces = math.ceil(math.abs(to - from) / math.rad(20))
-                local px, py = x, y
-                for piece = 1, pieces do
-                    local a = from + (to - from) * piece / pieces
-                    local qx, qy = cx + radius * math.cos(a), cy + radius * math.sin(a)
-                    addMove(px, py, qx, qy)
-                    px, py = qx, qy
-                end
-            end
-            x, y = newX, newY
-        end
-    end
-    return {operations = operations, lineCount = lineNumber, shoulder = shoulder, lipFillet = lipFillet}
-end
-
 local function distanceToOutline(x, y, outline)
     local best = math.huge
     for i = 1, #outline - 1 do
@@ -337,8 +266,9 @@ local function toolpathError(key, toolpath)
     for _, operation in ipairs(toolpath.operations) do
         if operation.tool == CHECK_TOOL then
             for _, move in ipairs(operation.moves[key.position] or {}) do
-                local x, y = move[3], move[4]
-                if math.abs(x - key.size.x) < key.size.width / 2 + 0.17 and y < 4.7 then
+                local x, y = move[4], move[5]
+                local isPlunge = x == move[1] and y == move[2]
+                if not isPlunge and math.abs(x - key.size.x) < key.size.width / 2 + 0.17 and y < 4.7 then
                     local off = math.abs(distanceToOutline(x, y, key.outline) - CHECK_TOOL_RADIUS)
                     worst = math.max(worst or 0, off)
                 end
@@ -356,7 +286,7 @@ local toolpathCache = {}    -- .tap files are about 1 MB, so each is read once p
 local function cachedToolpath(path, time)
     local cached = toolpathCache[path]
     if not cached or cached.time ~= time then
-        cached = {time = time, toolpath = readToolpath(path)}
+        cached = {time = time, toolpath = ToolpathView.read(path)}
         toolpathCache[path] = cached
     end
     return cached.toolpath
@@ -368,11 +298,20 @@ local function readProbedPoints(path)
         local key, direction, x, y = line:match("^[%d.]+,(%d+),(%d),([^,]+),([^,]+)")
         if key then
             key, direction = tonumber(key), tonumber(direction)
-            points[key] = points[key] or {{}, {}, {}, {}, {}}
+            points[key] = points[key] or {{}, {}, {}, {}, {}, lines = ""}
             table.insert(points[key][direction], {x = tonumber(x), y = tonumber(y)})
+            points[key].lines = points[key].lines .. line
         end
     end
     return points
+end
+
+local sizeCache = {}        -- finding a key's angle is slow, so it is done once per set of probed points
+
+local function cachedSize(number, points)
+    local id = number .. points.lines
+    sizeCache[id] = sizeCache[id] or measureKey(number, points)
+    return sizeCache[id]
 end
 
 -- State of the toolpath file: none, old or ready
@@ -421,11 +360,13 @@ local function readHalf(piano, name)
         if not usedShoulder then usedShoulder, cornerRadius = readFusionLog(folder, name) end
     end
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
+    half.shoulderY = half.shoulder and DATUM_Y + half.shoulder
+    half.keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv")
 
     for position, number in ipairs(whiteKeys(name)) do
         local key = {number = number, position = position, points = points[number],
             x = FIRST_KEY_X + (position - 1) * KEY_SPACING}
-        key.size = key.points and measureKey(number, key.points)
+        key.size = key.points and cachedSize(number, key.points)
         if key.size then
             half.probedCount = half.probedCount + 1
             if half.shoulder then
@@ -560,7 +501,7 @@ local function makeToolpath(parent, half)
     local base = LOGS .. half.folder .. "\\" .. half.folder
     local shoulder, shoulderNote = sharedShoulder(half)
     local job = {half = half.name, keys = half.keys, shoulderLength = shoulder,
-        keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv")}
+        keyHeight = half.keyHeight}
 
     local problems = KeyToolpaths.problems(job)
     if #problems > 0 then
@@ -641,18 +582,17 @@ end
 function KeyCutting.Panel(parent)
     -- Laid out for the 1006 x 462 page of the 1024 x 768 screen, then scaled to fit
     local DESIGN_W, DESIGN_H = 1006, 462
-    local OVERVIEW = {x = 326, y = 68, w = 676, h = 118}
-    local DETAIL = {x = 326, y = 190, w = 500, h = 268}
-    local INFO = {x = 832, y = 190, w = 170, h = 268}
+    local OVERVIEW = {x = 326, y = 36, w = 676, h = 182}
+    local INFO = {x = 326, y = 224, w = 334, h = 234}
+    local PROBLEMS = {x = 668, y = 224, w = 334, h = 164}
+    local VIEW_BUTTON = {x = 668, y = 394, w = 334, h = 64}
 
-    local pianos, piano, halves, halfName = {}, NEW_PIANO, nil, "Lower"
+    local pianos, piano, halves, halfName = {}, NEW_PIANO, {}, "Lower"
     local ready, running = {}, nil
     local selected = 1                      -- key position 1-26
-    local view = {x = 0, y = 0, scale = 1}  -- center of the close-up, pixels per inch
-    local layers = {probe = true, outline = true, [13] = true, [19] = true}
+    local viewer = nil                      -- the 3D window, once it has been opened
     local buttons = {}                      -- tap areas of the last painted page
-    local drag = nil
-    local lastFileCheck, seenActivity, seenFiles = 0, 0, nil
+    local lastFileCheck, seenActivity, seenFiles = 0, 0, {}
     local lastTrim = nil
     local sx, sy = 1, 1
 
@@ -743,52 +683,52 @@ function KeyCutting.Panel(parent)
 
     -- ----- Choosing what to show -----
 
-    local function zoom(factor)
-        local wholeHalf = DETAIL.w * sx / (KEYS_PER_HALF * KEY_SPACING)
-        view.scale = math.max(wholeHalf, math.min(3000, view.scale * factor))
-    end
-
-    local function showKey(position)
-        selected = position
-        local key = halves[halfName].keys[position]
-        view.x, view.y = key.x, (FRONT_Y + TAIL_Y) / 2
-        view.scale = DETAIL.h * sy / (TAIL_Y - FRONT_Y + 0.7)
-    end
-
     local function showHalf(name)
         halfName = name
         local bad = halves[name].badKeys[1]
-        local position = 1
+        selected = 1
         for i, key in ipairs(halves[name].keys) do
-            if key.number == bad then position = i end
+            if key.number == bad then selected = i end
         end
-        showKey(position)
     end
 
-    local function loadPiano()
-        halves = {Lower = readHalf(piano, "Lower"), Upper = readHalf(piano, "Upper")}
-        lastTrim = lastTrimTime()
+    -- Everything that changes when a half is probed, generated or shaped
+    local function fileStamp(name)
+        local folder = piano .. "_" .. name
+        local base = LOGS .. folder .. "\\" .. folder
+        return string.format("%s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
+            fileTime(base .. ".tap"))
     end
 
-    -- Everything that changes when either half is probed, generated or shaped
-    local function fileStamp()
-        local stamp = {}
+    -- Reads each half whose files changed. Returns true if one did.
+    local function loadChangedHalves()
+        local changed = false
         for _, name in ipairs({"Lower", "Upper"}) do
-            local folder = piano .. "_" .. name
-            local base = LOGS .. folder .. "\\" .. folder
-            for _, path in ipairs({base .. ".csv", base .. "_Report.txt", base .. ".tap"}) do
-                table.insert(stamp, tostring(fileTime(path)))
+            local stamp = piano .. " " .. fileStamp(name)
+            if stamp ~= seenFiles[name] then
+                seenFiles[name] = stamp
+                halves[name] = readHalf(piano, name)
+                changed = true
+                if viewer and viewer.isOpen() then viewer.update(halves[name]) end
             end
         end
-        return table.concat(stamp, " ")
+        if changed then lastTrim = lastTrimTime() end
+        return changed
     end
 
     local function choosePiano(name, half)
         piano = name
         picker:SetStringSelection(name)
-        seenFiles = fileStamp()
-        loadPiano()
+        loadChangedHalves()
         showHalf(half)
+    end
+
+    local function openViewer()
+        if viewer and viewer.isOpen() then
+            viewer.show(halves[halfName], selected)
+        else
+            viewer = ToolpathView.open(page, halves[halfName], selected)
+        end
     end
 
     -- Rereads whatever changed on disk. Returns true if the page needs redrawing.
@@ -809,12 +749,7 @@ function KeyCutting.Panel(parent)
                 return true
             end
         end
-        if fileStamp() ~= seenFiles then
-            seenFiles = fileStamp()
-            loadPiano()
-            return true
-        end
-        return false
+        return loadChangedHalves()
     end
 
     -- ----- Machine state -----
@@ -822,20 +757,14 @@ function KeyCutting.Panel(parent)
     -- While shaping, the queued file has the same line numbers as this half's .tap
     local function runningText(state)
         if state >= 100 and state < 200 then
-            local file = mc.mcCntlGetGcodeFileName(inst):match("[^\\]+$") or ""
-            local toolpath = halves[halfName].toolpath
-            if file == QUEUED_FILE and toolpath then
-                local line = mc.mcCntlGetGcodeLineNbr(inst)
-                local name = "Starting"
-                for _, operation in ipairs(toolpath.operations) do
-                    if line >= operation.firstLine then
-                        name = string.format("%s (T%d)", operation.name, operation.tool)
-                    end
-                end
+            local toolpath, line = halves[halfName].toolpath, ToolpathView.runningLine()
+            if line and toolpath then
                 if line > toolpath.lineCount then return "Shaping: blow-off and park" end
-                return string.format("Shaping: %s, %d%% through the file", name, math.min(100, 100 * line // toolpath.lineCount))
+                local operation = ToolpathView.operationAt(toolpath, line)
+                local name = operation and string.format("%s (T%d)", operation.name, operation.tool) or "Starting"
+                return string.format("Shaping: %s, %d%% through the file", name, 100 * line // toolpath.lineCount)
             end
-            return "Running " .. file
+            return "Running " .. (mc.mcCntlGetGcodeFileName(inst):match("[^\\]+$") or "")
         end
         local half = halves[halfName]
         if half.probedCount > 0 and not half.probedTime then
@@ -877,26 +806,6 @@ function KeyCutting.Panel(parent)
         text(dc, summary, 578, 9, 12, COLOR.text, false, 420)
     end
 
-    local function drawLayers(dc)
-        local x = 326
-        local function chip(id, title, label, color)
-            local on = layers[id]
-            box(dc, x, 34, 65, 30, on and COLOR.card or COLOR.page, on and color or COLOR.border)
-            box(dc, x + 5, 39, 7, 7, on and color or COLOR.gray)
-            text(dc, title, x + 16, 36, 10, on and COLOR.text or COLOR.faint, true)
-            text(dc, label, x + 5, 49, 10, on and COLOR.text or COLOR.faint, false, 59)
-            tapArea(x, 34, 65, 30, function() layers[id] = not layers[id] end)
-            x = x + 68
-        end
-        chip("probe", "Probe", "Points", COLOR.probe)
-        chip("outline", "Keytop", "Outline", COLOR.outline)
-        local toolpath = halves[halfName].toolpath
-        for _, operation in ipairs(toolpath and toolpath.operations or {}) do
-            chip(operation.tool, "T" .. operation.tool, TOOL_LABEL[operation.tool] or operation.name,
-                TOOL_COLOR[operation.tool] or COLOR.gray)
-        end
-    end
-
     local function keyColor(key)
         if key.bad then return COLOR.keyBad end
         if key.error then return COLOR.keyGood end
@@ -923,36 +832,7 @@ function KeyCutting.Panel(parent)
         return px(OVERVIEW.x + 4 + perKey / 2 + (x - FIRST_KEY_X) * perKey / KEY_SPACING)
     end
     local function overviewY(y)
-        return py(OVERVIEW.y + 6 + (TAIL_Y - y) * 84 / (TAIL_Y - FRONT_Y))
-    end
-
-    -- Inches to pixels in the close-up
-    local function detailX(x)
-        return math.floor(px(DETAIL.x + DETAIL.w / 2) + (x - view.x) * view.scale + 0.5)
-    end
-    local function detailY(y)
-        return math.floor(py(DETAIL.y + DETAIL.h / 2) - (y - view.y) * view.scale + 0.5)
-    end
-
-    local function clipTo(dc, area)
-        dc:SetClippingRegion(px(area.x) + 1, py(area.y) + 1, px(area.w) - 2, py(area.h) - 2)
-    end
-
-    -- Red cross where the tool is now, while the machine is busy in G55
-    local function drawToolPosition(dc)
-        if not running or mc.mcCntlGetPoundVar(inst, mc.SV_MOD_GROUP_14) ~= 55 then return end
-        local machineX, machineY = mc.mcAxisGetPos(inst, 0), mc.mcAxisGetPos(inst, 1)
-        dc:SetPen(pen(COLOR.red, 2))
-        for _, place in ipairs({
-            {OVERVIEW, overviewX(machineX), overviewY(machineY)},
-            {DETAIL, detailX(machineX), detailY(machineY)},
-        }) do
-            local area, x, y = place[1], place[2], place[3]
-            clipTo(dc, area)
-            dc:DrawLine(x - 8, y, x + 8, y)
-            dc:DrawLine(x, y - 8, x, y + 8)
-            dc:DestroyClippingRegion()
-        end
+        return py(OVERVIEW.y + 8 + (TAIL_Y - y) * 144 / (TAIL_Y - FRONT_Y))
     end
 
     local function drawOverview(dc)
@@ -965,74 +845,22 @@ function KeyCutting.Panel(parent)
                 box(dc, x, area.y + 2, perKey, area.h - 4, "#DCE8FA", COLOR.blue)
             end
             drawKeyShape(dc, key, overviewX, overviewY)
-            centered(dc, tostring(key.number), x, area.y + 96, perKey, 16, 11,
+            centered(dc, tostring(key.number), x, area.y + 158, perKey, 18, 13,
                 key.bad and COLOR.red or COLOR.text, key.bad or position == selected)
-            tapArea(x, area.y, perKey, area.h, function() showKey(position) end)
+            tapArea(x, area.y, perKey, area.h, function()
+                selected = position
+                if viewer and viewer.isOpen() then openViewer() end
+            end)
         end
-    end
-
-    local function drawDetail(dc)
-        local area, half = DETAIL, halves[halfName]
-        box(dc, area.x, area.y, area.w, area.h, COLOR.card, COLOR.border)
-        clipTo(dc, area)
-
-        local toX, toY = detailX, detailY
-        local reach = area.w * sx / 2 / view.scale + KEY_SPACING / 2
-        local visible = {}
-        for _, key in ipairs(half.keys) do
-            if math.abs(key.x - view.x) < reach then table.insert(visible, key) end
-        end
-
-        for _, key in ipairs(visible) do drawKeyShape(dc, key, toX, toY) end
-        for _, operation in ipairs(half.toolpath and half.toolpath.operations or {}) do
-            if layers[operation.tool] then
-                dc:SetPen(pen(TOOL_COLOR[operation.tool] or COLOR.gray))
-                for _, key in ipairs(visible) do
-                    for _, move in ipairs(operation.moves[key.position] or {}) do
-                        dc:DrawLine(toX(move[1]), toY(move[2]), toX(move[3]), toY(move[4]))
-                    end
-                end
-            end
-        end
-        for _, key in ipairs(visible) do
-            if layers.outline and key.outline then
-                dc:SetPen(pen(COLOR.outline, 2))
-                for i = 1, #key.outline - 1 do
-                    local a, b = key.outline[i], key.outline[i + 1]
-                    dc:DrawLine(toX(a[1]), toY(a[2]), toX(b[1]), toY(b[2]))
-                end
-            end
-            if layers.probe and key.points then
-                dc:SetPen(pen(COLOR.probe))
-                dc:SetBrush(brush(COLOR.probe))
-                for direction = 1, 5 do
-                    for _, p in ipairs(key.points[direction]) do
-                        dc:DrawCircle(toX(p.x), toY(p.y), px(2.5))
-                    end
-                end
-            end
-            centered(dc, tostring(key.number), toX(key.x) / sx - 20, toY(3.2) / sy - 8, 40, 16, 15,
-                key.bad and COLOR.red or COLOR.text, true)
-        end
-        dc:DestroyClippingRegion()
-
-        local function zoomButton(label, x, action)
-            box(dc, x, area.y + 5, 28, 24, COLOR.page, COLOR.border)
-            centered(dc, label, x, area.y + 5, 28, 24, 13, COLOR.text, true)
-            tapArea(x, area.y + 5, 28, 24, action)
-        end
-        zoomButton("+", area.x + 5, function() zoom(1.5) end)
-        zoomButton("-", area.x + 36, function() zoom(1 / 1.5) end)
-        zoomButton("Fit", area.x + 67, function() showKey(selected) end)
     end
 
     local function drawInfo(dc)
         local area, half = INFO, halves[halfName]
         local key = half.keys[selected]
         box(dc, area.x, area.y, area.w, area.h, COLOR.card, COLOR.border)
-        local x, y = area.x + 8, area.y + 6
-        text(dc, string.format("Key %d  (%s)", key.number, noteName(key.number)), x, y, 15, COLOR.text, true)
-        y = y + 22
+        local x, y = area.x + 10, area.y + 8
+        text(dc, string.format("Key %d  (%s)", key.number, noteName(key.number)), x, y, 17, COLOR.text, true)
+        y = y + 28
 
         if key.size then
             local rows = {
@@ -1042,38 +870,53 @@ function KeyCutting.Panel(parent)
                 {"Right step", string.format("%.4f\"", key.size.rightStep)},
             }
             for _, row in ipairs(rows) do
-                text(dc, row[1], x, y, 12, COLOR.faint)
-                text(dc, row[2], x + 78, y, 12, COLOR.text)
-                y = y + 15
+                text(dc, row[1], x, y, 14, COLOR.faint)
+                text(dc, row[2], x + 100, y, 14, COLOR.text)
+                y = y + 20
             end
         end
-        y = y + 4
+        y = y + 6
         if key.bad then
-            y = wrapped(dc, string.format("Toolpath is up to %.3f\" away from the probed key. " ..
-                "Check it before shaping.", key.error), x, y, area.w - 16, 12, COLOR.red)
+            wrapped(dc, string.format("Toolpath is up to %.3f\" away from the probed key. " ..
+                "Check it before shaping.", key.error), x, y, area.w - 20, 14, COLOR.red)
         elseif key.error then
-            y = wrapped(dc, string.format("Toolpath matches the probed key within %.4f\".", key.error),
-                x, y, area.w - 16, 12, COLOR.green)
+            wrapped(dc, string.format("Toolpath matches the probed key within %.4f\".", key.error),
+                x, y, area.w - 20, 14, COLOR.green)
         elseif not key.points then
-            y = wrapped(dc, "Not probed yet.", x, y, area.w - 16, 12, COLOR.faint)
+            wrapped(dc, "Not probed yet.", x, y, area.w - 20, 14, COLOR.faint)
         elseif half.toolpathState == "ready" then
-            y = wrapped(dc, "This toolpath can't be checked: it doesn't say which shoulder length it used.",
-                x, y, area.w - 16, 12, COLOR.faint)
+            wrapped(dc, "This toolpath can't be checked: it doesn't say which shoulder length it used.",
+                x, y, area.w - 20, 14, COLOR.faint)
         else
-            y = wrapped(dc, "No current toolpath to compare.", x, y, area.w - 16, 12, COLOR.faint)
+            wrapped(dc, "No current toolpath to compare.", x, y, area.w - 20, 14, COLOR.faint)
         end
+    end
 
-        if #half.problems > 0 then
-            y = y + 6
-            text(dc, "Probe check warnings", x, y, 12, COLOR.amber, true)
-            y = y + 16
-            for i = 1, math.min(2, #half.problems) do
-                y = wrapped(dc, half.problems[i], x, y, area.w - 16, 11, COLOR.text) + 2
-            end
-            if #half.problems > 2 then
-                text(dc, (#half.problems - 2) .. " more in the report", x, y, 11, COLOR.faint)
-            end
+    local function drawProblems(dc)
+        local area, problems = PROBLEMS, halves[halfName].problems
+        box(dc, area.x, area.y, area.w, area.h, COLOR.card, COLOR.border)
+        local x, y = area.x + 10, area.y + 8
+        if #problems == 0 then
+            text(dc, "No probe check warnings", x, y, 13, COLOR.faint)
+            return
         end
+        text(dc, "Probe check warnings", x, y, 14, COLOR.amber, true)
+        y = y + 22
+        for i = 1, math.min(3, #problems) do
+            y = wrapped(dc, problems[i], x, y, area.w - 20, 11, COLOR.text) + 4
+        end
+        if #problems > 3 then
+            text(dc, (#problems - 3) .. " more in the report", x, y, 11, COLOR.faint)
+        end
+    end
+
+    local function drawViewButton(dc)
+        local area = VIEW_BUTTON
+        local ready3D = halves[halfName].toolpath ~= nil
+        box(dc, area.x, area.y, area.w, area.h, ready3D and "#DDE3E9" or COLOR.page, ready3D and COLOR.blue or COLOR.border)
+        centered(dc, "View toolpath in 3D", area.x, area.y, area.w, area.h, 17,
+            ready3D and COLOR.text or COLOR.gray, true)
+        if ready3D then tapArea(area.x, area.y, area.w, area.h, openViewer) end
     end
 
     local function drawSteps(dc)
@@ -1138,12 +981,12 @@ function KeyCutting.Panel(parent)
         dc:SetBackground(brush(COLOR.page))
         dc:Clear()
         drawHeader(dc)
-        drawLayers(dc)
         drawSteps(dc)
         drawReady(dc)
         drawOverview(dc)
-        drawDetail(dc)
         drawInfo(dc)
+        drawProblems(dc)
+        drawViewButton(dc)
     end
 
     -- ----- Events -----
@@ -1153,7 +996,6 @@ function KeyCutting.Panel(parent)
         sx, sy = size:GetWidth() / DESIGN_W, size:GetHeight() / DESIGN_H
         picker:SetSize(px(4), py(5), px(314), py(26))
         picker:SetFont(font(14))
-        showKey(selected)
     end
 
     page:Connect(wx.wxEVT_ERASE_BACKGROUND, function() end)   -- the whole page is repainted: no flicker
@@ -1173,7 +1015,6 @@ function KeyCutting.Panel(parent)
         end
         local dc = wx.wxPaintDC(page)
         dc:Blit(0, 0, w, h, memory, 0, 0)
-        drawToolPosition(dc)
         dc:delete()
         memory:SelectObject(wx.wxNullBitmap)
         memory:delete()
@@ -1185,37 +1026,19 @@ function KeyCutting.Panel(parent)
         event:Skip()
     end)
 
-    page:Connect(wx.wxEVT_LEFT_DOWN, function(event)
+    -- Mach4 keeps the button release to itself, so taps are taken on the press. The action waits
+    -- until the press is over, because opening a window in the middle of it loses later taps.
+    local timer = wx.wxTimer(page)
+    local tapped = nil
+    local function onPress(event)
         local x, y = event:GetX() / sx, event:GetY() / sy
-        for i = #buttons, 1, -1 do      -- topmost first
-            local b = buttons[i]
-            if x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h then
-                b.action()
-                redraw()
-                return
-            end
+        for _, b in ipairs(buttons) do
+            if x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h then tapped = b.action end
         end
-        if x >= DETAIL.x and x < DETAIL.x + DETAIL.w and y >= DETAIL.y then
-            drag = {x = event:GetX(), y = event:GetY()}
-        end
-    end)
-
-    page:Connect(wx.wxEVT_MOTION, function(event)
-        if not drag then return end
-        if not event:LeftIsDown() then
-            drag = nil
-            return
-        end
-        view.x = view.x - (event:GetX() - drag.x) / view.scale
-        view.y = view.y + (event:GetY() - drag.y) / view.scale
-        drag = {x = event:GetX(), y = event:GetY()}
-        redraw()
-    end)
-
-    page:Connect(wx.wxEVT_MOUSEWHEEL, function(event)
-        zoom(event:GetWheelRotation() > 0 and 1.25 or 0.8)
-        redraw()
-    end)
+        if tapped then timer:Start(TAP_MS, wx.wxTIMER_ONE_SHOT) end
+    end
+    page:Connect(wx.wxEVT_LEFT_DOWN, onPress)
+    page:Connect(wx.wxEVT_LEFT_DCLICK, onPress)     -- the second of two quick taps
 
     page:Connect(picker:GetId(), wx.wxEVT_COMMAND_CHOICE_SELECTED, function()
         local chosen = pianos[picker:GetSelection()]    -- entry 0 is "New piano"
@@ -1223,27 +1046,30 @@ function KeyCutting.Panel(parent)
         redraw()
     end)
 
+    -- Nothing is read or drawn while another tab is showing. The timer is started again each
+    -- time, so work never piles up, and because this function uses it Lua keeps it alive.
     local function refresh()
+        timer:Start(REFRESH_MS, wx.wxTIMER_ONE_SHOT)
+        if tapped then
+            local action = tapped
+            tapped = nil
+            action()
+            redraw()
+        end
+        if not page:IsShownOnScreen() then return end
         local filesChanged = false
         if os.time() - lastFileCheck >= FILE_CHECK_SECONDS then
             lastFileCheck = os.time()
             filesChanged = checkFiles()
         end
         local machineChanged = checkMachine()
-        if filesChanged or machineChanged then
-            redraw()
-        elseif running then
-            page:Refresh(false)     -- only the tool position moves
-        end
+        if filesChanged or machineChanged then redraw() end
     end
-
-    KeyCutting.timer = wx.wxTimer(page)
     page:Connect(wx.wxEVT_TIMER, refresh)
 
     choosePiano(NEW_PIANO, "Lower")
     layout()
     refresh()
-    KeyCutting.timer:Start(REFRESH_MS)
 end
 
 return KeyCutting
