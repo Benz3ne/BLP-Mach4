@@ -410,24 +410,31 @@ local function corners(program, job)
             if step > 0 then
                 local tail = -size.width / 2 + step
                 local near, far = cut.offset, cut.reach
-                local corner = {
-                    point(tail - near - cut.lead, job.shoulderLength + far + cut.lead),
-                    point(tail - near, job.shoulderLength + far),
-                    point(tail - near, job.shoulderLength + near),
-                    point(tail - far, job.shoulderLength + near),
-                    point(tail - far - cut.lead, job.shoulderLength + near + cut.lead),
+                local wallX, wallY = tail - near, job.shoulderLength + near
+                local farX, farY = tail - far, job.shoulderLength + far
+                -- Quarter circles lead on and off, so the tool meets and leaves the edges in line with them
+                local path = {
+                    point(wallX - cut.lead, farY + cut.lead),
+                    point(wallX, farY, {x = wallX - cut.lead, y = farY, ccw = false}),
+                    point(wallX, wallY),
+                    point(farX, wallY),
+                    point(farX - cut.lead, wallY + cut.lead, {x = farX, y = wallY + cut.lead, ccw = false}),
                 }
-                corner = place(size, side == "left" and corner or mirrored(corner))
-                if side == "right" then corner = reversed(corner) end
+                -- One more quarter circle returns to the start for the next pass
+                local back = {path[5], point(path[1].x, path[1].y, {x = path[1].x, y = path[5].y, ccw = false})}
+                if side == "right" then
+                    path, back = reversed(mirrored(path)), reversed(mirrored(back))
+                end
+                back = place(size, back)
 
-                if started then program.rapid(corner[1].x, corner[1].y) else program.start(cut, corner[1]) end
+                local first = place(size, path)[1]
+                if started then program.rapid(first.x, first.y) else program.start(cut, first) end
                 started = true
                 program.rapidZ(job.keyHeight + PLASTIC + 0.020)
                 program.feedZ(job.keyHeight + cut.above, cut.plungeFeed)
-                for _, radius in ipairs(cut.passRadii) do
-                    program.follow({corner[1], corner[2]}, cut.feed)
-                    program.follow(roundCorners({corner[2], corner[3], corner[4]}, radius), cut.feed)
-                    program.follow({corner[5]}, cut.feed)
+                for pass, radius in ipairs(cut.passRadii) do
+                    if pass > 1 then program.follow({back[2]}, cut.feed) end
+                    program.follow(place(size, roundCorners(path, radius)), cut.feed)
                 end
                 program.rapidZ(job.keyHeight + cut.retract)
             end
