@@ -5,7 +5,7 @@
 -- Runs in the Lua Panel "luaKeyCutting" on the Key Cutting tab of STM1325.set.
 -- Lua Panels can't see ScreenLoad.lua's functions, so this file stands alone.
 --
--- Trim, Probe, Shape and Set G55 run the same macros as before (M210, M208, M211, M218).
+-- Pre-probe, Trim, Probe, Shape and Set G55 run macros (M219, M210, M208, M211, M218).
 -- Make works out the toolpaths here with KeyToolpaths.lua and writes the half's .tap file.
 -- View toolpath in 3D opens ToolpathView.lua in its own window.
 
@@ -13,6 +13,7 @@ local KeyCutting = {}
 
 local ROOT = "C:\\Mach4Hobby\\Profiles\\BLP\\"
 local LOGS = ROOT .. "Logs\\"
+local PRE_PROBE_FILE = ROOT .. "Temp\\PreProbe.txt"   -- exists while the pre-probe can be used
 local NEW_PIANO = "New piano"                      -- picker entry that shows a blank job
 
 dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle and shoulder math
@@ -44,6 +45,7 @@ local CHECK_TOOL_RADIUS = 0.114
 local CHECK_LIMIT = 0.003
 
 local STEPS = {
+    {title = "Pre-probe keytops", button = "Pre-probe", macro = "M219"},
     {title = "Trim old keytops", button = "Trim",  macro = "M210"},
     {title = "Probe keys",       button = "Probe", macro = "M208"},
     {title = "Make toolpath",    button = "Make"},
@@ -401,62 +403,71 @@ end
 
 -- Both halves are probed before either toolpath is made, because they share one shoulder
 -- length at middle C. Returns the step number, the half, and the instruction.
-local function nextStep(halves)
+local function nextStep(halves, preProbed)
     for _, name in ipairs({"Lower", "Upper"}) do
         if not halves[name].probedTime then
             if halves[name].probedCount > 0 then
-                return 2, name, "Probe the " .. name .. " half again. It stopped early."
+                return 3, name, "Probe the " .. name .. " half again. It stopped early."
             end
-            return 1, name, "Trim, then probe the " .. name .. " half."
+            if not preProbed then
+                return 1, name, "Pre-probe the old " .. name .. " keytops."
+            end
+            return 2, name, "Trim, then probe the " .. name .. " half."
         end
     end
     for _, name in ipairs({"Lower", "Upper"}) do
         if halves[name].toolpathState ~= "ready" and not halves[name].shapedTime then
-            return 3, name, "Make the " .. name .. " toolpath."
+            return 4, name, "Make the " .. name .. " toolpath."
         end
     end
     for _, name in ipairs({"Lower", "Upper"}) do
         if not halves[name].shapedTime then
             if #halves[name].badKeys > 0 then
-                return 4, name, "Look at the red " .. name .. " keys before shaping."
+                return 5, name, "Look at the red " .. name .. " keys before shaping."
             end
-            return 4, name, "Glue the new keytops, then shape the " .. name .. " half."
+            return 5, name, "Glue the new keytops, then shape the " .. name .. " half."
         end
     end
-    return nil, nil, "Both halves have been shaped. Press Trim to start the next piano."
+    return nil, nil, "Both halves have been shaped. Press Pre-probe to start the next piano."
 end
 
 -- Text, color and done flag for each step card of one half
-local function stepStatus(half, lastTrim)
+local function stepStatus(half, preProbed, lastTrim)
     local status = {}
 
-    status[1] = {text = lastTrim and "Last trim on this machine: " .. lastTrim or "No trim recorded",
+    if preProbed then
+        status[1] = {text = "Ready to trim", color = COLOR.green, done = true}
+    else
+        status[1] = {text = "No pre-probe ready to trim", color = COLOR.faint}
+    end
+
+    status[2] = {text = lastTrim and "Last trim on this machine: " .. lastTrim or "No trim recorded",
         color = COLOR.faint, done = half.probedCount > 0}
 
     if half.probedTime then
-        status[2] = {text = "Probed " .. shortDate(half.probedTime), color = COLOR.green, done = true}
+        status[3] = {text = "Probed " .. shortDate(half.probedTime), color = COLOR.green, done = true}
     elseif half.probedCount > 0 then
-        status[2] = {text = string.format("Not finished: %d of %d keys", half.probedCount, KEYS_PER_HALF),
+        status[3] = {text = string.format("Not finished: %d of %d keys", half.probedCount, KEYS_PER_HALF),
             color = COLOR.amber}
     else
-        status[2] = {text = "Not probed yet", color = COLOR.faint}
+        status[3] = {text = "Not probed yet", color = COLOR.faint}
     end
 
     local state = half.toolpathState
     if state == "old" then
-        status[3] = {text = "Older than the last probing. Make it again", color = COLOR.red}
+        status[4] = {text = "Older than the last probing. Make it again", color = COLOR.red}
     elseif state == "ready" and #half.badKeys > 0 then
-        status[3] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red, done = true}
+        status[4] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red, done = true}
     elseif state == "ready" then
-        status[3] = {text = "Made " .. shortDate(half.tapTime), color = COLOR.green, done = true}
+        status[4] = {text = "Made " .. shortDate(half.tapTime), color = COLOR.green, done = true}
     else
-        status[3] = {text = "Not made yet", color = COLOR.faint}
+        status[4] = {text = "Not made yet", color = COLOR.faint}
     end
 
     if half.shapedTime then
-        status[4] = {text = "Last started " .. shortDate(half.shapedTime), color = COLOR.green, done = true}
+        status[5] = {text = "Last started " .. shortDate(half.shapedTime), color = COLOR.green, done = true}
     else
-        status[4] = {text = "Glue the new keytops on first", color = COLOR.faint}
+        status[5] = {text = "Glue the new keytops on first", color = COLOR.faint}
     end
     return status
 end
@@ -593,7 +604,7 @@ function KeyCutting.Panel(parent)
     local viewer = nil                      -- the 3D window, once it has been opened
     local buttons = {}                      -- tap areas of the last painted page
     local lastFileCheck, seenActivity, seenFiles = 0, 0, {}
-    local lastTrim = nil
+    local preProbed, lastTrim = false, nil
     local sx, sy = 1, 1
 
     local fonts = {}
@@ -740,6 +751,8 @@ function KeyCutting.Panel(parent)
             for _, item in ipairs(pianos) do picker:Append(item.name) end
             picker:SetStringSelection(piano)
         end
+        local wasPreProbed = preProbed
+        preProbed = wx.wxFileExists(PRE_PROBE_FILE)
         local newest = pianos[1]
         if newest and newest.newest > seenActivity then
             -- Follow the machine: show the half that was just probed, generated or shaped
@@ -749,7 +762,7 @@ function KeyCutting.Panel(parent)
                 return true
             end
         end
-        return loadChangedHalves()
+        return loadChangedHalves() or preProbed ~= wasPreProbed
     end
 
     -- ----- Machine state -----
@@ -920,7 +933,7 @@ function KeyCutting.Panel(parent)
     end
 
     local function drawSteps(dc)
-        local number, stepHalf, instruction = nextStep(halves)
+        local number, stepHalf, instruction = nextStep(halves, preProbed)
         local bannerColor = running and COLOR.amber or COLOR.blue
         box(dc, 4, 36, 314, 50, bannerColor)
         text(dc, running and "NOW" or "NEXT", 12, 40, 11, "#FFFFFF", true)
@@ -929,23 +942,23 @@ function KeyCutting.Panel(parent)
             tapArea(4, 36, 314, 50, function() showHalf(stepHalf) end)
         end
 
-        local status = stepStatus(halves[halfName], lastTrim)
+        local status = stepStatus(halves[halfName], preProbed, lastTrim)
         for i, step in ipairs(STEPS) do
-            local y = 92 + (i - 1) * 66
+            local y = 92 + (i - 1) * 53
             local isNext = i == number and halfName == stepHalf and not running
-            box(dc, 4, y, 314, 61, COLOR.card, isNext and COLOR.blue or COLOR.border)
+            box(dc, 4, y, 314, 49, COLOR.card, isNext and COLOR.blue or COLOR.border)
             dc:SetPen(pen(status[i].done and COLOR.green or isNext and COLOR.blue or COLOR.gray))
             dc:SetBrush(brush(status[i].done and COLOR.green or isNext and COLOR.blue or COLOR.gray))
-            dc:DrawCircle(px(24), py(y + 30), px(13))
-            centered(dc, tostring(i), 11, y + 17, 26, 26, 14, "#FFFFFF", true)
-            text(dc, step.title, 46, y + 12, 15, COLOR.text, true)
-            text(dc, status[i].text, 46, y + 34, 11, status[i].color, false, 188)
+            dc:DrawCircle(px(24), py(y + 24), px(12))
+            centered(dc, tostring(i), 11, y + 11, 26, 26, 14, "#FFFFFF", true)
+            text(dc, step.title, 46, y + 7, 15, COLOR.text, true)
+            text(dc, status[i].text, 46, y + 28, 11, status[i].color, false, 188)
 
             local fill = running and COLOR.page or isNext and COLOR.blue or "#DDE3E9"
-            box(dc, 240, y + 9, 70, 43, fill, running and COLOR.border or COLOR.blue)
-            centered(dc, step.button, 240, y + 9, 70, 43, 14,
+            box(dc, 240, y + 6, 70, 37, fill, running and COLOR.border or COLOR.blue)
+            centered(dc, step.button, 240, y + 6, 70, 37, 14,
                 running and COLOR.gray or isNext and "#FFFFFF" or COLOR.text, true)
-            tapArea(240, y + 9, 70, 43, function()
+            tapArea(240, y + 6, 70, 37, function()
                 if running then return end
                 if step.macro then
                     mc.mcCntlMdiExecute(inst, step.macro)
