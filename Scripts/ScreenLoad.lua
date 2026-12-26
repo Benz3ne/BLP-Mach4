@@ -94,6 +94,11 @@ end,
     end
 end,
 
+[mc.OSIG_OUTPUT6] = function(state)
+    -- Front vacuum off: the keys can move, so the next trim needs a new pre-probe
+    if state == 0 then ClearPreProbe() end
+end,
+
 [mc.OSIG_JOG_CONT] = function (state)
     if( state == 1) then 
        scr.SetProperty('labJogMode', 'Label', 'Continuous');
@@ -3359,6 +3364,12 @@ function CleanupTemp()
     end
 end
 CleanupTemp()
+
+-- Key heights saved by ProbeScripts.PreProbeKeytops
+function ClearPreProbe()
+    os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\PreProbe.txt")
+end
+ClearPreProbe()
 
 -- Process deferred G-code loading (called from PLC when machine is idle)
 -- Macros can't load G-code files directly (error -18), so they write a marker file.

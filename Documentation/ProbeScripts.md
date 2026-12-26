@@ -624,25 +624,34 @@ Probes a tool holder to measure and save pocket position.
 
 ---
 
-### ProbeScripts.InitialKeytopTrim()
+### ProbeScripts.PreProbeKeytops()
 
-**Generates and queues G-code for initial keytop surface trimming.**
+**First step of a keytop job (M219).** Aligns G55/G68 to the two bores and measures 5 key tops (keys 1, 7, 13, 19, 25). Cuts nothing.
 
-**Dialog Options:**
-- Top Trim Depth (inches)
-- Trim Operation: Full Trim / Top Only / Front Only
-
-**Process:**
-1. Performs bore alignment and G68 rotation (same as ProbeKeys)
-2. Reads fixture ID from binary holes
-3. Searches log files for matching fixture ID to get average Z height from previous ProbeKeys run
-4. Calculates trim height: `avgZ - trimDepth`
-5. Loads and modifies template G-code files, adjusting Z values
-6. Writes combined G-code to piano folder
-7. Creates deferred load marker for PLC to load file when idle
+Saves G55, the rotation and the highest and lowest key to `Temp\PreProbe.txt`. ScreenLoad.lua deletes that file when the front vacuum turns off or Mach4 starts.
 
 **Prerequisites:**
-- Must run ProbeKeys first (needs average Z height from log)
+- T1 loaded
+- Front vacuum must be ON
+
+---
+
+### ProbeScripts.InitialKeytopTrim()
+
+**Trims the old keytops from the pre-probe results (M210).** Does no probing.
+
+**Dialog Options:**
+- Top and Front / Top Only
+- Removal Depth (inches), measured from the highest pre-probed key
+- Additional Top Only: lowers Z from the last trim and reruns the top toolpath
+
+**Process:**
+1. Reads the pre-probe results. Stops if there are none, or if G55 X/Y has changed since
+2. Sets G55 Z at the highest key minus the removal depth, and restores the G68 rotation
+3. Combines the trim G-code files and queues them for the PLC to load and start when idle
+
+**Prerequisites:**
+- Must run PreProbeKeytops first
 - Front vacuum must be ON
 - Must be on GCode tab (not MDI)
 

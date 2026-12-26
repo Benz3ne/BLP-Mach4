@@ -4879,135 +4879,49 @@ local function BuildTopTrimWithBlowOff(topTrimFilePath)
 end
 
 
-function ProbeScripts.InitialKeytopTrim(inst)
-    -- Check probe deployment first
-    if not ProbeScripts.CheckProbeDeployed(inst) then return end
+local PRE_PROBE_FILE = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\PreProbe.txt"
 
-    -- Check that user is on GCode tab (not MDI)
-    local tabCheckOk, tabResult = pcall(function()
-        local tab1 = scr.GetProperty("nbGCodeMDI1", "Current Tab")
-        local tab2 = scr.GetProperty("nbGCodeMDI2", "Current Tab")
-        return (tab1 == "0" or tab1 == 0) or (tab2 == "0" or tab2 == 0)
-    end)
-
-    if tabCheckOk and not tabResult then
-        wx.wxMessageBox("Please switch to the GCode tab before running Initial Trim.\n\nThe MDI tab is currently active.",
-            "Wrong Tab", wx.wxOK + wx.wxICON_WARNING)
-        return
-    end
-
-    -- Check front vacuum is on (OUTPUT6)
+local function FrontVacuumIsOn(inst, stepName)
     local vacFrontHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)
-    local vacFrontState = mc.mcSignalGetState(vacFrontHandle)
-    if vacFrontState ~= 1 then
-        wx.wxMessageBox("Front vacuum must be ON before running Initial Trim.\n\nPlease turn on the front vacuum and try again.",
-            "Vacuum Required", wx.wxOK + wx.wxICON_WARNING)
-        return
+    if mc.mcSignalGetState(vacFrontHandle) == 1 then return true end
+
+    wx.wxMessageBox("Front vacuum must be ON before running " .. stepName .. ".\n\nPlease turn on the front vacuum and try again.",
+        "Vacuum Required", wx.wxOK + wx.wxICON_WARNING)
+    return false
+end
+
+-- G55 X, Y and Z as stored in the fixture table
+local function GetG55Offsets(inst)
+    local g55X = mc.SV_FIXTURES_START + mc.SV_FIXTURES_INC
+    return mc.mcCntlGetPoundVar(inst, g55X), mc.mcCntlGetPoundVar(inst, g55X + 1), mc.mcCntlGetPoundVar(inst, g55X + 2)
+end
+
+-- Returns the pre-probe results, or nil if there are none or G55 has been set again since
+local function ReadPreProbe(inst)
+    local file = io.open(PRE_PROBE_FILE, "r")
+    if not file then return nil end
+    local results = {}
+    for line in file:lines() do
+        local key, value = line:match("^(%w+)=(.+)$")
+        results[key] = tonumber(value)
     end
+    file:close()
 
-    -- Check dust collection automation is enabled (OUTPUT50 = dustAuto, OUTPUT52 = bootAuto)
-    local dustAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT50)
-    local dustAutoState = mc.mcSignalGetState(dustAutoHandle)
-    local bootAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT52)
-    local bootAutoState = mc.mcSignalGetState(bootAutoHandle)
+    local g55X, g55Y = GetG55Offsets(inst)
+    if math.abs(g55X - results.g55X) > 0.0001 or math.abs(g55Y - results.g55Y) > 0.0001 then return nil end
+    return results
+end
 
-    if dustAutoState ~= 1 or bootAutoState ~= 1 then
-        local missing = {}
-        if dustAutoState ~= 1 then table.insert(missing, "Dust Collect Auto") end
-        if bootAutoState ~= 1 then table.insert(missing, "Dust Boot Auto") end
 
-        local result = wx.wxMessageBox(
-            "The following automation settings are not enabled:\n\n• " .. table.concat(missing, "\n• ") ..
-            "\n\nIt is recommended to enable these before running the trim operation.\n\nContinue anyway?",
-            "Automation Warning", wx.wxYES_NO + wx.wxICON_WARNING)
+-- First step of a keytop job: aligns G55/G68 to the bores and measures the sample
+-- key heights that InitialKeytopTrim cuts from. ScreenLoad.lua deletes the results
+-- when the front vacuum turns off, because the keys may have been moved.
+function ProbeScripts.PreProbeKeytops(inst)
+    if not ProbeScripts.CheckProbeDeployed(inst) then return end
+    if not FrontVacuumIsOn(inst, "Pre-probe") then return end
 
-        if result ~= wx.wxYES then
-            return
-        end
-    end
-
+    os.remove(PRE_PROBE_FILE)
     mc.mcCntlGcodeExecuteWait(inst, "G55")
-
-    -- Show dialog to get trim parameters
-    local fields = {
-        {type = "instructions",
-         text = "Initial keytop trim operation.\nSelect one operation below."},
-        {type = "section", label = "Top and Front / Top Only", children = {
-            {type = "radio", key = "topTrimMode", label = "",
-             options = {"Top and Front", "Top Only"},
-             columns = 1, default = 0},
-            {type = "number", key = "removalDepth", label = "Removal Depth (inches)",
-             default = 0.07, persist = false, min = 0.001, max = 0.25,
-             validateMsg = "Must be between 0.001-0.25"}
-        }},
-        {type = "section", label = "Additional Top Only", children = {
-            {type = "checkbox", key = "additionalTopOnly", label = "Run Additional Top Only",
-             default = 0, persist = false,
-             tooltip = "Re-runs the top toolpath with no probing, shifting the Z datum down by the Additional Removal amount below."},
-            {type = "number", key = "additionalRemoval", label = "Additional Removal (inches)",
-             default = 0.010, persist = true, min = 0.001, max = 0.100,
-             validateMsg = "Must be between 0.001-0.100"}
-        }}
-    }
-
-    local params = ProbeScripts.ShowDialog(inst, "Initial Trim", fields, "InitialTrim", {width = 360})
-    if not params then return end
-
-    -- ========== ADDITIONAL TOP ONLY (no probing) ==========
-    if params.additionalTopOnly then
-        local extra = params.additionalRemoval or 0.010
-
-        local result = wx.wxMessageBox(
-            string.format(
-                "Additional Top Removal: %.4f\"\n\n" ..
-                "The current Z datum will be shifted down %.4f\" and the\n" ..
-                "top surfacing toolpath will run again — no probing is done.\n\n" ..
-                "The machine Z datum from the previous trim run must still be valid\n" ..
-                "(key holding fixture unmoved and still under vacuum since the\n" ..
-                "last trim).\n\n" ..
-                "Continue?", extra, extra),
-            "Additional Top Removal", wx.wxYES_NO + wx.wxICON_QUESTION)
-        if result ~= wx.wxYES then return end
-
-        -- Shift the Z work coordinate: raising the DRO reading by extra moves
-        -- the Z=0 cutting plane down by that amount.
-        local currentZ = mc.mcAxisGetPos(inst, mc.Z_AXIS)
-        mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZ + extra)
-
-        -- Retract to machine Z0 and queue top trim file
-        mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
-        mc.mcCntlCloseGCodeFile(inst)
-
-        local gcodeDir   = "C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\GCode"
-        local topTrimFile = gcodeDir .. "\\Initial Trim Top.tap"
-
-        local topContent = BuildTopTrimWithBlowOff(topTrimFile)
-        if not topContent then return false end
-
-        local tempDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp"
-        local gcodeFilePath = tempDir .. "\\InitialTrimTopWithBlowOff.tap"
-        local tempFile = io.open(gcodeFilePath, "w")
-        if not tempFile then
-            wx.wxMessageBox("Failed to create top trim G-code file.", "Error", wx.wxOK + wx.wxICON_ERROR)
-            return false
-        end
-        tempFile:write(topContent)
-        tempFile:close()
-
-        local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
-        local markerFile = io.open(markerPath, "w")
-        if markerFile then
-            markerFile:write(gcodeFilePath)
-            markerFile:close()
-        else
-            wx.wxMessageBox("Failed to queue G-code file for execution.", "Error", wx.wxOK + wx.wxICON_ERROR)
-            return false
-        end
-
-        mc.mcCntlSetLastError(inst, string.format(
-            "Additional top removal: %.4f\" — Z shifted, top trim queued", extra))
-        return true
-    end
 
     -- Cancel any existing G68 rotation
     mc.mcCntlGcodeExecuteWait(inst, "G69")
@@ -5155,7 +5069,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local currentXWork = mc.mcAxisGetPos(inst, mc.X_AXIS)
     mc.mcAxisSetPos(inst, mc.X_AXIS, currentXWork - halfSeparationError)
 
-    if not ProbeScripts.CheckBoreRegistration(inst, "Initial Trim", xDifference, rightSurfaceZ, nil, nil) then
+    if not ProbeScripts.CheckBoreRegistration(inst, "Pre-probe", xDifference, rightSurfaceZ, nil, nil) then
         return false
     end
 
@@ -5163,11 +5077,11 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- G68 rotation, while machine-to-work is still a plain offset on every
     -- axis). Z's offset hasn't changed since its datum was set earlier, so
     -- this is valid for Z too even though we're not physically there now.
-    -- No fixture ID here -- InitialKeytopTrim doesn't probe the ID holes.
+    -- No fixture ID here -- PreProbeKeytops doesn't probe the ID holes.
     local originMachineX = mc.mcAxisGetMachinePos(inst, mc.X_AXIS) - mc.mcAxisGetPos(inst, mc.X_AXIS)
     local originMachineY = mc.mcAxisGetMachinePos(inst, mc.Y_AXIS) - mc.mcAxisGetPos(inst, mc.Y_AXIS)
     local originMachineZ = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS) - mc.mcAxisGetPos(inst, mc.Z_AXIS)
-    ProbeScripts.LogFixtureOrigin(inst, "InitialKeytopTrim", nil, originMachineX, originMachineY, originMachineZ)
+    ProbeScripts.LogFixtureOrigin(inst, "PreProbeKeytops", nil, originMachineX, originMachineY, originMachineZ)
 
     mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", angleDegrees))
     mc.mcCntlSetLastError(inst, string.format("G68 rotation: %.4f degrees  |  bore separation %.4f\" (error %+.4f\", split %+.4f\")",
@@ -5202,39 +5116,187 @@ function ProbeScripts.InitialKeytopTrim(inst)
         mc.mcCntlSetLastError(inst, string.format("Sample %d: Z=%.4f", sampleCount, zHeight))
     end
 
-    -- Find maximum Z height (highest key)
-    local maxZ = sampleZHeights[1]
-    for _, z in ipairs(sampleZHeights) do
-        if z > maxZ then
-            maxZ = z
+    local highestZ = math.max(table.unpack(sampleZHeights))
+    local lowestZ = math.min(table.unpack(sampleZHeights))
+
+    mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
+
+    -- ========== SAVE RESULTS FOR THE TRIM ==========
+
+    local g55X, g55Y, g55Z = GetG55Offsets(inst)
+    local resultsFile = io.open(PRE_PROBE_FILE, "w")
+    if not resultsFile then
+        ProbeScripts.StopWithMessage(inst, "Pre-probe results could not be saved")
+    end
+    resultsFile:write(string.format("g55X=%.6f\ng55Y=%.6f\ng55Z=%.6f\nrotation=%.4f\nhighestZ=%.4f\nlowestZ=%.4f\n",
+        g55X, g55Y, g55Z, angleDegrees, highestZ, lowestZ))
+    resultsFile:close()
+
+    mc.mcCntlSetLastError(inst, string.format("Pre-probe done - highest key %.4f, lowest %.4f. Ready to trim", highestZ, lowestZ))
+    return true
+end
+
+
+function ProbeScripts.InitialKeytopTrim(inst)
+    ProbeScripts.StopIfNotHomed(inst)
+
+    -- Check that user is on GCode tab (not MDI)
+    local tabCheckOk, tabResult = pcall(function()
+        local tab1 = scr.GetProperty("nbGCodeMDI1", "Current Tab")
+        local tab2 = scr.GetProperty("nbGCodeMDI2", "Current Tab")
+        return (tab1 == "0" or tab1 == 0) or (tab2 == "0" or tab2 == 0)
+    end)
+
+    if tabCheckOk and not tabResult then
+        wx.wxMessageBox("Please switch to the GCode tab before running Initial Trim.\n\nThe MDI tab is currently active.",
+            "Wrong Tab", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
+
+    if not FrontVacuumIsOn(inst, "Initial Trim") then return end
+
+    local preProbe = ReadPreProbe(inst)
+    if not preProbe then
+        wx.wxMessageBox("Run Pre-probe first.\n\nThere are no key heights for this setup. They are cleared when the front vacuum turns off, Mach4 restarts, or G55 is set again.",
+            "Pre-probe Required", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
+
+    -- Check dust collection automation is enabled (OUTPUT50 = dustAuto, OUTPUT52 = bootAuto)
+    local dustAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT50)
+    local dustAutoState = mc.mcSignalGetState(dustAutoHandle)
+    local bootAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT52)
+    local bootAutoState = mc.mcSignalGetState(bootAutoHandle)
+
+    if dustAutoState ~= 1 or bootAutoState ~= 1 then
+        local missing = {}
+        if dustAutoState ~= 1 then table.insert(missing, "Dust Collect Auto") end
+        if bootAutoState ~= 1 then table.insert(missing, "Dust Boot Auto") end
+
+        local result = wx.wxMessageBox(
+            "The following automation settings are not enabled:\n\n• " .. table.concat(missing, "\n• ") ..
+            "\n\nIt is recommended to enable these before running the trim operation.\n\nContinue anyway?",
+            "Automation Warning", wx.wxYES_NO + wx.wxICON_WARNING)
+
+        if result ~= wx.wxYES then
+            return
         end
     end
 
-    -- Calculate machining height (max minus removal depth)
-    local machiningHeight = maxZ - params.removalDepth
+    mc.mcCntlGcodeExecuteWait(inst, "G55")
 
-    mc.mcCntlSetLastError(inst, string.format("Max Z: %.4f, Machining height: %.4f", maxZ, machiningHeight))
+    -- Show dialog to get trim parameters
+    local fields = {
+        {type = "instructions",
+         text = string.format("Highest key probed: %.4f\nLowest key probed: %.4f (%.4f lower)\n\nRemoval depth is measured from the highest key.\nSelect one operation below.",
+             preProbe.highestZ, preProbe.lowestZ, preProbe.highestZ - preProbe.lowestZ)},
+        {type = "section", label = "Top and Front / Top Only", children = {
+            {type = "radio", key = "topTrimMode", label = "",
+             options = {"Top and Front", "Top Only"},
+             columns = 1, default = 0},
+            {type = "number", key = "removalDepth", label = "Removal Depth (inches)",
+             default = 0.07, persist = false, min = 0.001, max = 0.25,
+             validateMsg = "Must be between 0.001-0.25"}
+        }},
+        {type = "section", label = "Additional Top Only", children = {
+            {type = "checkbox", key = "additionalTopOnly", label = "Run Additional Top Only",
+             default = 0, persist = false,
+             tooltip = "Re-runs the top toolpath with no probing, shifting the Z datum down by the Additional Removal amount below."},
+            {type = "number", key = "additionalRemoval", label = "Additional Removal (inches)",
+             default = 0.010, persist = true, min = 0.001, max = 0.100,
+             validateMsg = "Must be between 0.001-0.100"}
+        }}
+    }
+
+    local params = ProbeScripts.ShowDialog(inst, "Initial Trim", fields, "InitialTrim", {width = 360})
+    if not params then return end
+
+    -- ========== ADDITIONAL TOP ONLY (no probing) ==========
+    if params.additionalTopOnly then
+        local extra = params.additionalRemoval or 0.010
+
+        local _, _, lastTrimG55Z = GetG55Offsets(inst)
+        if lastTrimG55Z - extra - preProbe.g55Z < 0.1 then
+            wx.wxMessageBox("Additional Top Only needs a finished trim first.\n\nZ is not at a trim height, so it would cut into the fixture.",
+                "Unsafe Machining Height", wx.wxOK + wx.wxICON_ERROR)
+            return false
+        end
+
+        local result = wx.wxMessageBox(
+            string.format(
+                "Additional Top Removal: %.4f\"\n\n" ..
+                "The current Z datum will be shifted down %.4f\" and the\n" ..
+                "top surfacing toolpath will run again — no probing is done.\n\n" ..
+                "The machine Z datum from the previous trim run must still be valid\n" ..
+                "(key holding fixture unmoved and still under vacuum since the\n" ..
+                "last trim).\n\n" ..
+                "Continue?", extra, extra),
+            "Additional Top Removal", wx.wxYES_NO + wx.wxICON_QUESTION)
+        if result ~= wx.wxYES then return end
+
+        -- Shift the Z work coordinate: raising the DRO reading by extra moves
+        -- the Z=0 cutting plane down by that amount.
+        local currentZ = mc.mcAxisGetPos(inst, mc.Z_AXIS)
+        mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZ + extra)
+
+        -- Retract to machine Z0 and queue top trim file
+        mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
+        mc.mcCntlCloseGCodeFile(inst)
+
+        local gcodeDir   = "C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\GCode"
+        local topTrimFile = gcodeDir .. "\\Initial Trim Top.tap"
+
+        local topContent = BuildTopTrimWithBlowOff(topTrimFile)
+        if not topContent then return false end
+
+        local tempDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp"
+        local gcodeFilePath = tempDir .. "\\InitialTrimTopWithBlowOff.tap"
+        local tempFile = io.open(gcodeFilePath, "w")
+        if not tempFile then
+            wx.wxMessageBox("Failed to create top trim G-code file.", "Error", wx.wxOK + wx.wxICON_ERROR)
+            return false
+        end
+        tempFile:write(topContent)
+        tempFile:close()
+
+        local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
+        local markerFile = io.open(markerPath, "w")
+        if markerFile then
+            markerFile:write(gcodeFilePath)
+            markerFile:close()
+        else
+            wx.wxMessageBox("Failed to queue G-code file for execution.", "Error", wx.wxOK + wx.wxICON_ERROR)
+            return false
+        end
+
+        mc.mcCntlSetLastError(inst, string.format(
+            "Additional top removal: %.4f\" — Z shifted, top trim queued", extra))
+        return true
+    end
+
+    -- Cancel any existing G68 rotation
+    mc.mcCntlGcodeExecuteWait(inst, "G69")
+
+    -- Calculate machining height (highest key minus removal depth)
+    local machiningHeight = preProbe.highestZ - params.removalDepth
+
+    mc.mcCntlSetLastError(inst, string.format("Highest key: %.4f, Machining height: %.4f", preProbe.highestZ, machiningHeight))
 
     -- Validate machining height is within safe range
     if machiningHeight < 0.1 or machiningHeight > 2.0 then
-        wx.wxMessageBox(string.format("Calculated machining height is unsafe: %.4f inches\n\nRemoval depth: %.4f\nMax Z: %.4f\n\nResult must be between 0.1 and 2.0 inches.",
-            machiningHeight, params.removalDepth, maxZ),
+        wx.wxMessageBox(string.format("Calculated machining height is unsafe: %.4f inches\n\nRemoval depth: %.4f\nHighest key: %.4f\n\nResult must be between 0.1 and 2.0 inches.",
+            machiningHeight, params.removalDepth, preProbe.highestZ),
             "Unsafe Machining Height", wx.wxOK + wx.wxICON_ERROR)
-        mc.mcCntlGcodeExecuteWait(inst, "G69")
         return false
     end
 
     -- ========== SET FINAL Z DATUM ==========
 
-    -- Get current Z position (still at last probed key location)
-    local currentZ = mc.mcAxisGetPos(inst, mc.Z_AXIS)
-
-    -- Set Z datum so Z=0 is at machining height
-    -- Current position is at currentZ in work coords (surface is Z=0)
-    -- We want new Z=0 to be at machiningHeight above the original surface
-    -- So new Z at current position = currentZ - machiningHeight
-    local newZPosition = currentZ - machiningHeight
-    mc.mcAxisSetPos(inst, mc.Z_AXIS, newZPosition)
+    -- Set Z=0 at the machining height above the pre-probed fixture surface.
+    -- Working from the saved G55 Z means a repeated trim doesn't cut any deeper.
+    local _, _, currentG55Z = GetG55Offsets(inst)
+    local trimG55Z = preProbe.g55Z + machiningHeight
+    mc.mcAxisSetPos(inst, mc.Z_AXIS, mc.mcAxisGetPos(inst, mc.Z_AXIS) + currentG55Z - trimG55Z)
 
     mc.mcCntlSetLastError(inst, string.format("Z datum set: machining height = %.4f", machiningHeight))
 
@@ -5242,6 +5304,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
 
     -- Retract to machine Z0
     mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", preProbe.rotation))
 
     -- Close any currently loaded G-code file
     mc.mcCntlCloseGCodeFile(inst)
