@@ -71,8 +71,11 @@ local WIDTH_RANGE = {0.80, 0.95}
 local STEP_RANGE = {0.06, 0.45}
 local ANGLE_LIMIT = 1.5         -- degrees
 local SMALLEST_GAP = 0.70       -- between two keys; the front finish tools need this much
-local HEIGHT_RANGE = {0.20, 0.50}
 local SHOULDER_RANGE = {1.0, 2.5}
+
+-- What a finish may be set to: some room around the usual presets, so a slipped decimal is refused.
+local CHAMFER_RANGE = {0.005, 0.030}
+local LIP_FILLET_RANGE = {0.020, 0.150}
 
 -- The finished keytop
 local DATUM_Y = -1.25           -- shoulder length and key rotation start here
@@ -568,7 +571,11 @@ local function underpass(program, job)
 end
 
 
--- ---------- The whole file ----------
+-- ---------- Checks ----------
+
+local function within(value, range)
+    return value >= range[1] and value <= range[2]
+end
 
 -- Lists what is wrong with the measurements, in words for the operator. Empty means good to cut.
 function KeyToolpaths.problems(job)
@@ -576,11 +583,11 @@ function KeyToolpaths.problems(job)
     local function check(good, format, ...)
         if not good then table.insert(problems, string.format(format, ...)) end
     end
-    local function within(value, range)
-        return value >= range[1] and value <= range[2]
-    end
 
-    check(within(job.keyHeight, HEIGHT_RANGE), "The key height is %.3f\"", job.keyHeight)
+    check(job.keyHeight >= job.lowestKeyHeight, "The key height is %.4f\", under the %.4f\" limit in " ..
+        "Keytop Settings.", job.keyHeight, job.lowestKeyHeight)
+    check(job.keyHeight <= job.highestKeyHeight, "The key height is %.4f\", over the %.4f\" limit in " ..
+        "Keytop Settings. Check that the keys have been trimmed.", job.keyHeight, job.highestKeyHeight)
     check(within(job.shoulderLength, SHOULDER_RANGE), "The shoulder length is %.3f\"", job.shoulderLength)
     for i, key in ipairs(job.keys) do
         local size, last = key.size, job.keys[i - 1]
@@ -597,10 +604,27 @@ function KeyToolpaths.problems(job)
     return problems
 end
 
+-- Lists what is wrong with the chosen finish. Empty means good to cut.
+function KeyToolpaths.finishProblems(job)
+    local problems = {}
+    local function check(name, value, range)
+        if not within(value, range) then
+            table.insert(problems, string.format("The %s is set to %.4f\". It must be from %.3f\" to %.3f\".",
+                name, value, range[1], range[2]))
+        end
+    end
+    check("edge chamfer", job.edgeChamfer, CHAMFER_RANGE)
+    check("front corner radius", job.lipFillet, LIP_FILLET_RANGE)
+    return problems
+end
+
+
+-- ---------- The whole file ----------
+
 -- job = {
 --     half = "Lower" or "Upper",
 --     keys = the half's 26 white keys in order, each with number and size = {x, angle, width, leftStep, rightStep},
---     keyHeight, shoulderLength, edgeChamfer, lipFillet
+--     keyHeight, lowestKeyHeight, highestKeyHeight, shoulderLength, edgeChamfer, lipFillet
 -- }
 -- Returns the G-code as text.
 function KeyToolpaths.build(job)

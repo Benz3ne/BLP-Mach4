@@ -52,11 +52,12 @@ local STEPS = {
     {title = "Shape keytops",    button = "Shape", macro = "M211"},
 }
 
--- How far the edges are taken down
-local FINISHES = {
-    {name = "Light",  edgeChamfer = 0.0075, lipFillet = 0.050},
-    {name = "Medium", edgeChamfer = 0.0135, lipFillet = 0.085},
-    {name = "Heavy",  edgeChamfer = 0.0175, lipFillet = 0.110},
+-- Pound variables set in the Keytop Settings window (ScreenLoad.lua)
+local LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR = 542, 543
+local FINISHES = {      -- how far the edges are taken down
+    {name = "Light",  edgeChamferVar = 560, lipFilletVar = 561},
+    {name = "Medium", edgeChamferVar = 562, lipFilletVar = 563},
+    {name = "Heavy",  edgeChamferVar = 564, lipFilletVar = 565},
 }
 local USUAL_FINISH = 2
 
@@ -512,19 +513,21 @@ local function makeToolpath(parent, half)
     local base = LOGS .. half.folder .. "\\" .. half.folder
     local shoulder, shoulderNote = sharedShoulder(half)
     local job = {half = half.name, keys = half.keys, shoulderLength = shoulder,
-        keyHeight = half.keyHeight}
+        keyHeight = half.keyHeight,
+        lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
+        highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR)}
 
     local problems = KeyToolpaths.problems(job)
     if #problems > 0 then
-        say(parent, "These measurements can't be right, so no toolpath was made:\n\n" ..
-            table.concat(problems, "\n") .. "\n\nProbe the " .. half.name .. " half again.", wx.wxICON_ERROR)
+        say(parent, "No toolpath was made:\n\n" .. table.concat(problems, "\n") ..
+            "\n\nIf a measurement is wrong, probe the " .. half.name .. " half again.", wx.wxICON_ERROR)
         return
     end
 
     local choices = {}
     for i, finish in ipairs(FINISHES) do
-        choices[i] = string.format("%s:  edge chamfer %.4f\",  front corners %.3f\"",
-            finish.name, finish.edgeChamfer, finish.lipFillet)
+        choices[i] = string.format("%s:  edge chamfer %.4f\",  front corners %.3f\"", finish.name,
+            mc.mcCntlGetPoundVar(inst, finish.edgeChamferVar), mc.mcCntlGetPoundVar(inst, finish.lipFilletVar))
     end
     local warning = half.shapedTime and "CAREFUL: this half has already been shaped once.\n\n" or ""
     local dialog = wx.wxSingleChoiceDialog(parent, string.format(
@@ -535,14 +538,22 @@ local function makeToolpath(parent, half)
     dialog:Destroy()
     if answer ~= wx.wxID_OK then return end
 
-    job.edgeChamfer = FINISHES[chosen + 1].edgeChamfer
-    job.lipFillet = FINISHES[chosen + 1].lipFillet
+    local finish = FINISHES[chosen + 1]
+    job.edgeChamfer = mc.mcCntlGetPoundVar(inst, finish.edgeChamferVar)
+    job.lipFillet = mc.mcCntlGetPoundVar(inst, finish.lipFilletVar)
+    problems = KeyToolpaths.finishProblems(job)
+    if #problems > 0 then
+        say(parent, "No toolpath was made:\n\n" .. table.concat(problems, "\n") ..
+            "\n\nChange the " .. finish.name .. " finish in Keytop Settings.", wx.wxICON_ERROR)
+        return
+    end
+
     local gcode = KeyToolpaths.build(job)
     local file = assert(io.open(base .. ".tap", "w"))
     file:write(gcode)
     file:close()
     mc.mcCntlSetLastError(inst, string.format("Toolpath made for %s: %s, shoulder %.4f",
-        half.folder, FINISHES[chosen + 1].name, shoulder))
+        half.folder, finish.name, shoulder))
 end
 
 
