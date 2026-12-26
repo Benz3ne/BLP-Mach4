@@ -717,7 +717,7 @@ function CycleStop()
     }
 
     local state = mc.mcCntlGetState(inst)
-    local wasMoving = not notMovingStates[state]
+    local stillBefore = mc.mcCntlIsStill(inst)
 
     mc.mcCntlCycleStop(inst);
     mc.mcSpindleSetDirection(inst, 0);
@@ -727,6 +727,9 @@ function CycleStop()
 
     -- Wait for cycle stop to take effect before reset
     wx.wxMilliSleep(50)
+    -- A script can be running (e.g. waiting on a dialog) with the axes standing still
+    local stayedStill = stillBefore == 1 and mc.mcCntlIsStill(inst) == 1
+    local wasMoving = not notMovingStates[state] and not stayedStill
     mc.mcCntlMachineStateClear(inst)
     mc.mcCntlReset(inst)
 
@@ -767,11 +770,32 @@ function RunWithPLC(func)
     coroutine.resume(wait)
 end
 
+function AllAxesHomed()
+    return mc.mcAxisIsHomed(inst, mc.X_AXIS) == 1
+       and mc.mcAxisIsHomed(inst, mc.Y_AXIS) == 1
+       and mc.mcAxisIsHomed(inst, mc.Z_AXIS) == 1
+end
+
 -- Ref all axes: call with RunWithPLC(RefAllHome)
 function RefAllHome()
     mc.mcAxisDerefAll(inst)  
-    mc.mcAxisHomeAll(inst)
-    coroutine.yield()
+    if mc.mcAxisHomeAll(inst) ~= mc.MERROR_NOERROR then
+        mc.mcCntlSetLastError(inst, "Homing did not start - press Home again")
+        return
+    end
+
+    -- The PLC resumes this only while Mach4 is idle, so normally once homing ends.
+    -- Idle for 2 seconds without being homed means homing was stopped or failed.
+    local startTime = os.clock()
+    repeat
+        coroutine.yield()
+        local homed = AllAxesHomed()
+        if not homed and os.clock() - startTime > 2 then
+            mc.mcCntlSetLastError(inst, "Homing did not finish - press Home again")
+            return
+        end
+    until homed
+
     mc.mcCntlGcodeExecuteWait(inst, "G53 G1 X0 Y0 Z0 F50")
     mc.mcCntlMachineStateClear(inst)
     mc.mcCntlReset(inst)
@@ -1036,7 +1060,11 @@ function RunFromHereExecute(state, safeLine)
 
     -- 2. Tool change if needed
     if state.tool and state.tool ~= mc.mcToolGetCurrent(inst) then
-        mc.mcCntlGcodeExecuteWait(inst, string.format("T%d M6", state.tool))
+        local rc = mc.mcCntlGcodeExecuteWait(inst, string.format("T%d M6", state.tool))
+        if rc ~= mc.MERROR_NOERROR or mc.mcToolGetCurrent(inst) ~= state.tool then
+            mc.mcCntlSetLastError(inst, "Run From Here stopped - tool change failed")
+            return
+        end
         mc.mcCntlGcodeExecuteWait(inst, string.format("G43 H%d", state.tool))
     end
 
@@ -1051,6 +1079,12 @@ function RunFromHereExecute(state, safeLine)
     if state.spindleSpeed and state.spindleDir ~= "M5" then
         mc.mcCntlGcodeExecuteWait(inst, string.format("S%d %s", state.spindleSpeed, state.spindleDir))
         mc.mcCntlGcodeExecuteWait(inst, "G4 P2")  -- 2 second spindle ramp
+        local hAtSpeed = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT13)
+        if mc.mcSignalGetState(hAtSpeed) ~= 1 then
+            mc.mcSpindleSetDirection(inst, 0)
+            mc.mcCntlSetLastError(inst, "Run From Here stopped - spindle not at speed")
+            return
+        end
     end
 
     -- 5. Start coolant
@@ -2208,6 +2242,12 @@ SpindleToolSettleTimer:Connect(wx.wxEVT_TIMER, function(event)
     SpindleToolCheckAfterSettle()
 end)
 
+function SafeToReleaseTool()
+    local spindleStopped = mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.ISIG_INPUT14)) == 1
+    local axesStill = mc.mcCntlIsStill(inst) == 1
+    return spindleStopped and axesStill
+end
+
 -- Main spindle tool dialog function - stateless design
 function SpindleToolDialog()
     local buttonState = mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.ISIG_INPUT8))
@@ -2217,6 +2257,11 @@ function SpindleToolDialog()
         -- Button LOW - ensure clamp closed and check tool
         local clampWasOpen = mc.mcSignalGetState(hClamp) == 1
         mc.mcSignalSetState(hClamp, 0)
+
+        -- Button press was refused during a program: don't ask for the tool or change offsets
+        if not clampWasOpen and mc.mcCntlGetState(inst) ~= mc.MC_STATE_IDLE then
+            return
+        end
         
         -- Always restart the timer when button is LOW
         SpindleToolSettleTimer:Stop()  -- Cancel any pending timer
@@ -2226,6 +2271,11 @@ function SpindleToolDialog()
         SpindleToolSettleTimer:Start(delay, wx.wxTIMER_ONE_SHOT)
         
     else
+        if not SafeToReleaseTool() then
+            mc.mcCntlSetLastError(inst, "Tool release blocked - spindle or axes still moving")
+            return
+        end
+
         -- Button HIGH - open clamp and cancel pending check
         mc.mcSignalSetState(hClamp, 1)
         SpindleToolSettleTimer:Stop()
@@ -3254,7 +3304,11 @@ function ProcessDeferredGCode()
 
     if filePath and filePath ~= "" then
         local inst = mc.mcGetInstance()
-        mc.mcCntlLoadGcodeFile(inst, filePath)
+        local rc = mc.mcCntlLoadGcodeFile(inst, filePath)
+        if rc ~= mc.MERROR_NOERROR then
+            mc.mcCntlSetLastError(inst, string.format("Program not started - could not load %s (error %d)", filePath, rc))
+            return
+        end
         CycleStartGCode()
     end
 end

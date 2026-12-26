@@ -1222,6 +1222,7 @@ end
 
 
 -- M310 Tool Height Measurement
+-- Returns 0, or nil and a message if the tool never touched the setter
 function ProbeScripts.M310_ProbeToolHeight(inst)
     -- Get current tool
     local tool = mc.mcToolGetCurrent(inst)
@@ -1287,20 +1288,28 @@ function ProbeScripts.M310_ProbeToolHeight(inst)
     -- Calculate probe travel distance
     local travelDistance = -math.abs(PROBE_MAX_DEPTH)
 
+    local hOutput8 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT8)
+    local function missedSetter()
+        mc.mcSignalSetState(hOutput8, 0)
+        mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
+        return nil, string.format("T%d not measured - it never touched the tool setter", tool)
+    end
+
     -- First probe (fast)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G31 Z%.4f F%.1f", travelDistance, HEIGHT_FAST_FEED))
+    if mc.mcCntlProbeGetStrikeStatus(inst) ~= 1 then return missedSetter() end
     local strike1 = mc.mcAxisGetProbePos(inst, mc.Z_AXIS, 1)  -- machine coords
 
     -- Retract
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G53 G0 Z%.4f", strike1 + HEIGHT_RETRACT))
 
     -- Turn on air blast to clean probe surface
-    local hOutput8 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT8)
     mc.mcSignalSetState(hOutput8, 1)
 
     -- Second probe (slow)
     -- Probe slightly past the first strike position
     mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G31 Z%.4f F%.1f", -(HEIGHT_RETRACT + 0.1), HEIGHT_SLOW_FEED))
+    if mc.mcCntlProbeGetStrikeStatus(inst) ~= 1 then return missedSetter() end
     local measuredZ = mc.mcAxisGetProbePos(inst, mc.Z_AXIS, 1)  -- machine coords
 
     -- Turn off air blast
@@ -1377,16 +1386,32 @@ function ProbeScripts.M6_ToolChange(inst)
     local current = mc.mcToolGetCurrent(inst)
     local requested = mc.mcToolGetSelected(inst)
 
+    local function AbortToolChange(message)
+        -- Restore FRO and RRO before error
+        mc.mcCntlSetFRO(inst, savedFRO)
+        mc.mcCntlSetRRO(inst, savedRRO)
+        -- Clear M6 in-progress flag
+        mc.mcCntlSetPoundVar(inst, 499, 0)
+        error(message)
+    end
+
     -- Movement error handling
     local function GcodeExecuteWait(gcode)
         local rc = mc.mcCntlGcodeExecuteWait(inst, gcode)
         if rc ~= mc.MERROR_NOERROR then
-            -- Restore FRO and RRO before error
-            mc.mcCntlSetFRO(inst, savedFRO)
-            mc.mcCntlSetRRO(inst, savedRRO)
-            -- Clear M6 in-progress flag
-            mc.mcCntlSetPoundVar(inst, 499, 0)
-            error("Motion aborted")
+            AbortToolChange("Motion aborted")
+        end
+    end
+
+    -- Input14 is HIGH when the spindle is at RPM 0
+    local function WaitForSpindleStop()
+        local hInput14 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT14)
+        local startTime = os.clock()
+        while mc.mcSignalGetState(hInput14) ~= 1 do
+            if os.clock() - startTime > 30 then
+                AbortToolChange("Tool change stopped - spindle not at RPM 0 after 30 seconds")
+            end
+            wx.wxMilliSleep(50)
         end
     end
 
@@ -1457,17 +1482,16 @@ function ProbeScripts.M6_ToolChange(inst)
         local pocketY = mc.mcToolGetDataExDbl(inst, current, "YToolChange")
         local pocketZ = mc.mcToolGetDataExDbl(inst, current, "ZToolChange")
 
-        -- Stop spindle if running
-        local hInput13 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT13)
-        if mc.mcSignalGetState(hInput13) == 1 then
-            mc.mcSpindleSetDirection(inst, 0)
-        end
+        -- Stop spindle (it may be running below At RPM speed)
+        mc.mcSpindleSetDirection(inst, 0)
 
         -- Move to Z0
         GcodeExecuteWait("G90 G53 G0 Z0")
 
         -- Move to X and Y-pullout position (behind the pocket)
         GcodeExecuteWait(string.format("G90 G53 G0 X%.4f Y%.4f", pocketX, pocketY - PULLOUT_DIST))
+
+        WaitForSpindleStop()
 
         -- Descend to pocket Z
         GcodeExecuteWait(string.format("G90 G53 G0 Z%.4f", pocketZ))
@@ -1569,6 +1593,9 @@ function ProbeScripts.M6_ToolChange(inst)
         GcodeExecuteWait("G49")
         mc.mcCntlSetPoundVar(inst, 550, 0)
         GcodeExecuteWait("G90 G53 G0 Z0")
+        -- Restore FRO and RRO to saved values
+        mc.mcCntlSetFRO(inst, savedFRO)
+        mc.mcCntlSetRRO(inst, savedRRO)
         -- Clear M6 in-progress flag
         mc.mcCntlSetPoundVar(inst, 499, 0)
         return 0
@@ -1592,6 +1619,8 @@ function ProbeScripts.M6_ToolChange(inst)
         GcodeExecuteWait("G90 G53 G0 Z0")
 
         -- Open clamp
+        mc.mcSpindleSetDirection(inst, 0)
+        WaitForSpindleStop()
         local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
         mc.mcSignalSetState(hOutput2, 1)
     end
@@ -1708,7 +1737,8 @@ function ProbeScripts.M6_ToolChange(inst)
     
     if autoProbe == 1 then
         -- Call M310 directly to measure tool height
-        ProbeScripts.M310_ProbeToolHeight(inst)
+        local rc, message = ProbeScripts.M310_ProbeToolHeight(inst)
+        if not rc then AbortToolChange(message) end
     else
         -- Just apply existing H offset
         local existingHeight = mc.mcToolGetData(inst, mc.MTOOL_MILL_HEIGHT, requested) or 0
