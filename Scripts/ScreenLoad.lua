@@ -3175,24 +3175,24 @@ KEYTOP_SETTINGS = {
             {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,
              tooltip = "Make refuses keys that probe lower than this above the fixture."},
             {var = 543, label = "Highest Key Height", unit = "in", default = 0.55,
-             tooltip = "Make refuses keys that probe higher than this above the fixture.\nKeys this tall usually still have their old keytops."}
+             tooltip = "Make refuses keys that probe higher than this above the fixture.\nAbove 0.555, the second front cut gets deeper than any cut so far."}
         }
     },
     {
         title = "Make Toolpath: Finish Presets",
         settings = {
             {var = 560, label = "Light Edge Chamfer", unit = "in", default = 0.0075,
-             tooltip = "How far the top edges are taken down."},
+             tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
             {var = 561, label = "Light Front Corners", unit = "in", default = 0.050,
-             tooltip = "Radius of the two front corners."},
+             tooltip = "Radius of the two front corners (0.020 to 0.150)."},
             {var = 562, label = "Medium Edge Chamfer", unit = "in", default = 0.0135,
-             tooltip = "How far the top edges are taken down."},
+             tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
             {var = 563, label = "Medium Front Corners", unit = "in", default = 0.085,
-             tooltip = "Radius of the two front corners."},
+             tooltip = "Radius of the two front corners (0.020 to 0.150)."},
             {var = 564, label = "Heavy Edge Chamfer", unit = "in", default = 0.0175,
-             tooltip = "How far the top edges are taken down."},
+             tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
             {var = 565, label = "Heavy Front Corners", unit = "in", default = 0.110,
-             tooltip = "Radius of the two front corners."}
+             tooltip = "Radius of the two front corners (0.020 to 0.150)."}
         }
     }
 }
