@@ -3115,7 +3115,9 @@ SYSTEM_SETTINGS = {
             {var = 532, label = "Retract", unit = "in",
              tooltip = "Distance to retract between measurements."},
             {var = 533, label = "Spindle Probe X Offset", unit = "in",
-             tooltip = "X offset for probing spindle rim with T0 (typically 0.85\")."}
+             tooltip = "X offset for probing spindle rim with T0 (typically 0.85\")."},
+            {var = 535, label = "T1 Uses Own Signal", unit = "", checkbox = true, default = 1,
+             tooltip = "Ticked: measuring T1 stops when the touch probe triggers (G31.1).\nUnticked: it stops when the height setter triggers (G31)."}
         }
     },
     {
@@ -3141,7 +3143,7 @@ function LoadSystemSettings()
     for _, section in ipairs(SYSTEM_SETTINGS) do
         -- Then loop through settings within each section
         for _, setting in ipairs(section.settings) do
-            local value = mc.mcProfileGetDouble(inst, "SystemSettings", "PV" .. setting.var, 0)
+            local value = mc.mcProfileGetDouble(inst, "SystemSettings", "PV" .. setting.var, setting.default or 0)
             mc.mcCntlSetPoundVar(inst, setting.var, value)
         end
     end
@@ -3195,8 +3197,14 @@ function SystemSettings()
             local label = wx.wxStaticText(scroll, wx.wxID_ANY, setting.label .. ":",
                                          wx.wxDefaultPosition, wx.wxSize(maxLabelWidth, -1),
                                          wx.wxALIGN_RIGHT)
-            local input = wx.wxTextCtrl(scroll, wx.wxID_ANY, displayValue,
-                                       wx.wxDefaultPosition, wx.wxSize(120, -1))
+            local input
+            if setting.checkbox then
+                input = wx.wxCheckBox(scroll, wx.wxID_ANY, "")
+                input:SetValue(currentValue == 1)
+            else
+                input = wx.wxTextCtrl(scroll, wx.wxID_ANY, displayValue,
+                                      wx.wxDefaultPosition, wx.wxSize(120, -1))
+            end
             -- Fixed width for unit labels to maintain alignment
             local unit = wx.wxStaticText(scroll, wx.wxID_ANY, setting.unit,
                                         wx.wxDefaultPosition, wx.wxSize(30, -1))
@@ -3227,7 +3235,12 @@ function SystemSettings()
     panel:SetSizer(mainSizer)
     if dialog:ShowModal() == wx.wxID_OK then
         for var, input in pairs(inputs) do
-            local value = tonumber(input:GetValue())
+            local value = input:GetValue()
+            if type(value) == "boolean" then
+                value = value and 1 or 0
+            else
+                value = tonumber(value)
+            end
             mc.mcCntlSetPoundVar(inst, var, value)
             mc.mcProfileWriteDouble(inst, "SystemSettings", "PV" .. var, value)
         end

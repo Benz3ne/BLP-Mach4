@@ -439,7 +439,7 @@ function ProbeScripts.M310_ProbeToolHeight(inst)
    - T90+: Applies tool table X/Y offsets
    - Others: Uses `ProbeXOffset` from tool table
 3. Executes G49 (cancel H offset) before probing
-4. Two-tap probe: fast (PV 530), air blast, slow (PV 531)
+4. Two-tap probe: fast (PV 530), air blast, slow (PV 531). Uses G31 (height setter signal); T1 uses G31.1 (its own signal) when PV 535 is 1
 5. Calculates height relative to spindle rim (PV 528)
 6. For T0: Sets PV 528 (establishes reference)
 7. For others: Saves to tool table, applies G43

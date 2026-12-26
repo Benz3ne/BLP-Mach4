@@ -1295,7 +1295,15 @@ function ProbeScripts.M310_ProbeToolHeight(inst)
         end
     end
 
-    -- Perform measurement - all tools use G31 (height probe triggers first)
+    -- G31 stops when the height setter triggers, G31.1 when the touch probe does.
+    -- The touch probe (T1) uses its own signal when PV 535 is on, because its
+    -- spring is weak enough to trigger before the setter.
+    local probeCode = "G31"
+    if tool == 1 and mc.mcCntlGetPoundVar(inst, 535) == 1 then
+        probeCode = "G31.1"
+    end
+
+    -- Perform measurement
     -- Calculate probe travel distance
     local travelDistance = -math.abs(PROBE_MAX_DEPTH)
 
@@ -1303,11 +1311,11 @@ function ProbeScripts.M310_ProbeToolHeight(inst)
     local function missedSetter()
         mc.mcSignalSetState(hOutput8, 0)
         mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
-        return nil, string.format("T%d not measured - it never touched the tool setter", tool)
+        return nil, string.format("T%d not measured - no touch detected at the tool setter", tool)
     end
 
     -- First probe (fast)
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G31 Z%.4f F%.1f", travelDistance, HEIGHT_FAST_FEED))
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G91 %s Z%.4f F%.1f", probeCode, travelDistance, HEIGHT_FAST_FEED))
     if mc.mcCntlProbeGetStrikeStatus(inst) ~= 1 then return missedSetter() end
     local strike1 = mc.mcAxisGetProbePos(inst, mc.Z_AXIS, 1)  -- machine coords
 
@@ -1319,7 +1327,7 @@ function ProbeScripts.M310_ProbeToolHeight(inst)
 
     -- Second probe (slow)
     -- Probe slightly past the first strike position
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G91 G31 Z%.4f F%.1f", -(HEIGHT_RETRACT + 0.1), HEIGHT_SLOW_FEED))
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G91 %s Z%.4f F%.1f", probeCode, -(HEIGHT_RETRACT + 0.1), HEIGHT_SLOW_FEED))
     if mc.mcCntlProbeGetStrikeStatus(inst) ~= 1 then return missedSetter() end
     local measuredZ = mc.mcAxisGetProbePos(inst, mc.Z_AXIS, 1)  -- machine coords
 
