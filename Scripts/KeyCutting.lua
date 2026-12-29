@@ -16,11 +16,12 @@ local KeyCutting = {}
 local ROOT = "C:\\Mach4Hobby\\Profiles\\BLP\\"
 local LOGS = ROOT .. "Logs\\"
 local TRIM_SETUP_FILE = ROOT .. "Temp\\TrimSetup.txt"  -- names the half that can be trimmed now
-local NEW_PIANO = "New piano"                      -- picker entry that shows a blank job
+local NO_PIANO = "No piano selected"               -- shows a blank job
 
 dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle and shoulder math
 local KeyJob = dofile(ROOT .. "Scripts\\KeyJob.lua")
 local ToolpathView = dofile(ROOT .. "Scripts\\ToolpathView.lua")
+local PianoPicker = dofile(ROOT .. "Scripts\\PianoPicker.lua")
 
 local readFile, reportTime, noteName = KeyJob.readFile, KeyJob.reportTime, KeyJob.noteName
 
@@ -333,7 +334,7 @@ local function nextStep(halves, trimFolder)
             return 4, name, "Glue the new keytops, then shape the " .. name .. " half."
         end
     end
-    return nil, nil, "Both halves have been shaped. Press Probe to start the next piano."
+    return nil, nil, "Both halves have been shaped. Press Select piano to start the next one."
 end
 
 -- Text, color and done flag for each step card of one half
@@ -401,7 +402,7 @@ function KeyCutting.Panel(parent)
     local PROBLEMS = {x = 668, y = 224, w = 334, h = 164}
     local VIEW_BUTTON = {x = 668, y = 394, w = 334, h = 64}
 
-    local pianos, piano, halves, halfName = {}, NEW_PIANO, {}, "Lower"
+    local pianos, piano, halves, halfName = {}, NO_PIANO, {}, "Lower"
     local running = nil
     local selected = 1                      -- key position 1-26
     local viewer = nil                      -- the 3D window, once it has been opened
@@ -438,7 +439,6 @@ function KeyCutting.Panel(parent)
     local sizer = wx.wxBoxSizer(wx.wxVERTICAL)
     sizer:Add(page, 1, wx.wxEXPAND)
     parent:SetSizer(sizer)
-    local picker = wx.wxChoice(page, wx.wxID_ANY)
 
     -- The page is drawn into a picture and only redrawn when something changed
     local picture, pictureIsOld = nil, true
@@ -566,7 +566,6 @@ function KeyCutting.Panel(parent)
 
     local function choosePiano(name, half)
         piano = name
-        picker:SetStringSelection(name)
         loadChangedHalves()
         showHalf(half)
     end
@@ -582,12 +581,6 @@ function KeyCutting.Panel(parent)
     -- Rereads whatever changed on disk. Returns true if the page needs redrawing.
     local function checkFiles()
         pianos = listPianos()
-        if #pianos + 1 ~= picker:GetCount() then
-            picker:Clear()
-            picker:Append(NEW_PIANO)
-            for _, item in ipairs(pianos) do picker:Append(item.name) end
-            picker:SetStringSelection(piano)
-        end
         local lastTrimFolder = trimFolder
         trimFolder = readTrimFolder()
         local newest = pianos[1]
@@ -633,6 +626,27 @@ function KeyCutting.Panel(parent)
     end
 
     -- ----- Painting -----
+
+    local function drawPiano(dc)
+        text(dc, PianoPicker.title(piano), 8, 9, 14, COLOR.text, true, 200)
+        box(dc, 214, 4, 104, 26, running and COLOR.page or buttonFill(214, 4, 104, 26, COLOR.button),
+            running and COLOR.border or COLOR.blue)
+        centered(dc, "Select piano", 214, 4, 104, 26, 13, running and COLOR.gray or COLOR.text, true)
+        tapArea(214, 4, 104, 26, function()
+            if running then return end
+            local name, half = PianoPicker.choose(page, pianos)
+            if name then choosePiano(name, half) end
+        end)
+    end
+
+    -- Probe and Check ask for the make and serial number. This fills in the piano on show.
+    local function fillProbeWindow()
+        local make, serial = piano:match("^(.*)_([^_]*)$")
+        if make then
+            mc.mcProfileWriteString(inst, "ProbeKeys", "make", make)
+            mc.mcProfileWriteString(inst, "ProbeKeys", "serial", serial)
+        end
+    end
 
     local function drawHeader(dc)
         for i, name in ipairs({"Lower", "Upper"}) do
@@ -818,6 +832,7 @@ function KeyCutting.Panel(parent)
                     wx.wxMessageBox("The " .. halfName .. " toolpath can't be made:\n\n" .. problem,
                         "Shape keytops", wx.wxOK + wx.wxICON_ERROR, page)
                 else
+                    fillProbeWindow()
                     mc.mcCntlMdiExecute(inst, step.macro)
                 end
             end)
@@ -836,6 +851,7 @@ function KeyCutting.Panel(parent)
         buttons = {}
         dc:SetBackground(brush(COLOR.page))
         dc:Clear()
+        drawPiano(dc)
         drawHeader(dc)
         drawSteps(dc)
         drawFixtureButton(dc)
@@ -850,8 +866,6 @@ function KeyCutting.Panel(parent)
     local function layout()
         local size = page:GetClientSize()
         sx, sy = size:GetWidth() / DESIGN_W, size:GetHeight() / DESIGN_H
-        picker:SetSize(px(4), py(5), px(314), py(26))
-        picker:SetFont(font(14))
     end
 
     page:Connect(wx.wxEVT_ERASE_BACKGROUND, function() end)   -- the whole page is repainted: no flicker
@@ -900,12 +914,6 @@ function KeyCutting.Panel(parent)
     page:Connect(wx.wxEVT_LEFT_DOWN, onPress)
     page:Connect(wx.wxEVT_LEFT_DCLICK, onPress)     -- the second of two quick taps
 
-    page:Connect(picker:GetId(), wx.wxEVT_COMMAND_CHOICE_SELECTED, function()
-        local chosen = pianos[picker:GetSelection()]    -- entry 0 is "New piano"
-        choosePiano(chosen and chosen.name or NEW_PIANO, chosen and chosen.newestHalf or "Lower")
-        redraw()
-    end)
-
     -- Nothing is read or drawn while another tab is showing. The timer is started again each
     -- time, so work never piles up, and because this function uses it Lua keeps it alive.
     local function refresh()
@@ -940,7 +948,7 @@ function KeyCutting.Panel(parent)
     end
     page:Connect(hoverTimer:GetId(), wx.wxEVT_TIMER, followCursor)
 
-    choosePiano(NEW_PIANO, "Lower")
+    choosePiano(NO_PIANO, "Lower")
     layout()
     refresh()
     followCursor()
