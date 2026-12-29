@@ -369,41 +369,6 @@ local function stepStatus(half, trimFolder)
 end
 
 
--- ---------- Machine readiness ----------
-
-local function signalOn(signal)
-    return mc.mcSignalGetState((mc.mcSignalGetHandle(inst, signal))) == 1
-end
-
-local function toggleSignal(signal)
-    local handle = mc.mcSignalGetHandle(inst, signal)
-    mc.mcSignalSetState(handle, 1 - mc.mcSignalGetState(handle))
-end
-
-local function allHomed()
-    for axis = 0, 2 do
-        if mc.mcAxisIsHomed(inst, axis) ~= 1 then return false end
-    end
-    return true
-end
-
--- What the key macros check before they start. Tapping one turns it on or off.
-local READY = {
-    {label = "Homed", isOn = allHomed},
-    {label = "Probe in spindle",
-        isOn = function() return mc.mcToolGetCurrent(inst) == 1 end,
-        tap = function(on) mc.mcCntlMdiExecute(inst, on and "M6 T0" or "M6 T1") end},
-    {label = "Front vacuum",
-        isOn = function() return signalOn(mc.OSIG_OUTPUT6) end,
-        tap = function() toggleSignal(mc.OSIG_OUTPUT6) end},
-    {label = "Dust auto",
-        isOn = function() return signalOn(mc.OSIG_OUTPUT50) end,
-        tap = function() toggleSignal(mc.OSIG_OUTPUT50) end},
-    {label = "Boot auto",
-        isOn = function() return signalOn(mc.OSIG_OUTPUT52) end,
-        tap = function() toggleSignal(mc.OSIG_OUTPUT52) end},
-}
-
 -- The half that can be trimmed now, or nil
 local function readTrimFolder()
     local setup = readFile(TRIM_SETUP_FILE)
@@ -422,7 +387,7 @@ function KeyCutting.Panel(parent)
     local VIEW_BUTTON = {x = 668, y = 394, w = 334, h = 64}
 
     local pianos, piano, halves, halfName = {}, NEW_PIANO, {}, "Lower"
-    local ready, running = {}, nil
+    local running = nil
     local selected = 1                      -- key position 1-26
     local viewer = nil                      -- the 3D window, once it has been opened
     local buttons = {}                      -- tap areas of the last painted page
@@ -641,11 +606,6 @@ function KeyCutting.Panel(parent)
         local text = state ~= 0 and runningText(state) or nil
         local changed = text ~= running
         running = text
-        for i, item in ipairs(READY) do
-            local on = item.isOn()
-            changed = changed or on ~= ready[i]
-            ready[i] = on
-        end
         return changed
     end
 
@@ -802,21 +762,21 @@ function KeyCutting.Panel(parent)
 
         local status = stepStatus(halves[halfName], trimFolder)
         for i, step in ipairs(STEPS) do
-            local y = 92 + (i - 1) * 66
+            local y = 92 + (i - 1) * 84
             local isNext = i == number and halfName == stepHalf and not running
-            box(dc, 4, y, 314, 62, COLOR.card, isNext and COLOR.blue or COLOR.border)
+            box(dc, 4, y, 314, 78, COLOR.card, isNext and COLOR.blue or COLOR.border)
             dc:SetPen(pen(status[i].done and COLOR.green or isNext and COLOR.blue or COLOR.gray))
             dc:SetBrush(brush(status[i].done and COLOR.green or isNext and COLOR.blue or COLOR.gray))
-            dc:DrawCircle(px(24), py(y + 31), px(12))
-            centered(dc, tostring(i), 11, y + 18, 26, 26, 14, "#FFFFFF", true)
-            text(dc, step.title, 46, y + 14, 15, COLOR.text, true)
-            text(dc, status[i].text, 46, y + 35, 11, status[i].color, false, 188)
+            dc:DrawCircle(px(24), py(y + 39), px(12))
+            centered(dc, tostring(i), 11, y + 26, 26, 26, 14, "#FFFFFF", true)
+            text(dc, step.title, 46, y + 22, 15, COLOR.text, true)
+            text(dc, status[i].text, 46, y + 43, 11, status[i].color, false, 188)
 
             local fill = running and COLOR.page or isNext and COLOR.blue or "#DDE3E9"
-            box(dc, 240, y + 8, 70, 46, fill, running and COLOR.border or COLOR.blue)
-            centered(dc, step.button, 240, y + 8, 70, 46, 14,
+            box(dc, 240, y + 12, 70, 54, fill, running and COLOR.border or COLOR.blue)
+            centered(dc, step.button, 240, y + 12, 70, 54, 14,
                 running and COLOR.gray or isNext and "#FFFFFF" or COLOR.text, true)
-            tapArea(240, y + 8, 70, 46, function()
+            tapArea(240, y + 12, 70, 54, function()
                 if running then return end
                 local problem = step.macro == "M211" and halves[halfName].toolpathProblem
                 if problem then
@@ -829,19 +789,7 @@ function KeyCutting.Panel(parent)
         end
     end
 
-    local function drawReady(dc)
-        for i, item in ipairs(READY) do
-            local x = 4 + (i - 1) % 3 * 106
-            local y = 360 + math.floor((i - 1) / 3) * 33
-            box(dc, x, y, 102, 29, COLOR.card, ready[i] and COLOR.green or COLOR.red)
-            box(dc, x + 6, y + 10, 9, 9, ready[i] and COLOR.green or COLOR.red)
-            text(dc, item.label, x + 20, y + 8, 11, COLOR.text, false, 80)
-            if item.tap then
-                tapArea(x, y, 102, 29, function()
-                    if not running then item.tap(ready[i]) end
-                end)
-            end
-        end
+    local function drawFixtureButton(dc)
         box(dc, 4, 428, 314, 28, COLOR.card, COLOR.border)
         centered(dc, "Probe the fixture and set G55", 4, 428, 314, 28, 12, running and COLOR.gray or COLOR.text)
         tapArea(4, 428, 314, 28, function()
@@ -855,7 +803,7 @@ function KeyCutting.Panel(parent)
         dc:Clear()
         drawHeader(dc)
         drawSteps(dc)
-        drawReady(dc)
+        drawFixtureButton(dc)
         drawOverview(dc)
         drawInfo(dc)
         drawProblems(dc)
