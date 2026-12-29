@@ -22,13 +22,17 @@ local CUTS = {
     topRough = {name = "TOP FACE ROUGH", tool = 15, diameter = 0.5, kind = "FLAT END MILL",
         rpm = 18000, feed = 80, rampFeed = 100, plungeFeed = 50,
         above = -0.040, offset = 0.260, stepover = 0.200, rampAngle = 4,
-        cornerRadius = 0.063, backY = 4.73, frontY = -1.27, startX = 0.2745, endX = 45.6455,
+        cornerRadius = 0.063, joinLength = 0.400, backY = 4.73, frontY = -1.27, startX = 0.2745, endX = 45.6455,
         retract = 0.57, clearance = 0.97},
 
     topFinish = {name = "TOP FACE FINISH", tool = 19, diameter = 0.228, kind = "FLAT END MILL",
         rpm = 18000, feed = 50, plungeFeed = 13.33, coolant = true,
-        above = -0.040, offset = 0.114, backY = 4.92, startX = 0.467, endX = 45.459,
+        above = -0.040, offset = 0.114, cornerRadius = 0.012,
+        backY = 4.92, startX = 0.467, endX = 45.459,
         retract = 0.27, clearance = 0.97},
+
+    -- Lightens the shoulder corners before the top finish goes around them. Same tool.
+    cornerBites = {offset = 0.119, passRadii = {0.110, 0.045}, reach = 0.330, lead = 0.050},
 
     corners = {name = "SHOULDER CORNERS", tool = 16, diameter = 0.057, kind = "FLAT END MILL",
         rpm = 24000, feed = 40, plungeFeed = 40,
@@ -40,12 +44,12 @@ local CUTS = {
     chamfer = {name = "CHAMFER TRACE", tool = 13, diameter = 0.2362, kind = "CHAMFER MILL",
         rpm = 20000, feed = 90, plungeFeed = 50,
         tipBelowEdge = 0.016, offset = 0.015, shoulderClearance = 0.025, tailClearance = 0.011,
-        extraOffsets = {Lower = {0}, Upper = {0.005, 0}},
+        extraOffsets = {0.005, 0}, cornerRadius = 0,
         backY = 4.9427, startX = 0.174, endX = 45.746, retract = 0.47, clearance = 0.87},
 
     frontRough = {name = "FRONT FACE ROUGH", tool = 17, diameter = 0.4724, kind = "FLAT END MILL",
-        rpm = 20000, feed = 40, plungeFeed = 50,
-        firstDepth = 0.600, bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025,
+        rpm = 20000, feed = 40, returnFeed = 100, plungeFeed = 50,
+        firstDepth = 0.600, bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025, turnRadius = 0.025, trimRadius = 0.010,
         startY = -1.650, firstY = -1.550, lastY = -1.366, startX = 0.686, endX = 45.360,
         retract = 0.27, clearance = 0.67},
 
@@ -128,7 +132,7 @@ local function splitAtY(path, y)
     error(string.format("A toolpath does not reach Y%.3f", y))
 end
 
--- Rounds every corner between two straight moves
+-- Rounds every sharp corner between two straight moves, less where a move is too short for the radius
 local function roundCorners(path, radius)
     local result = {path[1]}
     for i = 2, #path - 1 do
@@ -139,14 +143,15 @@ local function roundCorners(path, radius)
             local vx, vy = after.x - corner.x, after.y - corner.y
             turn = math.atan(ux * vy - uy * vx, ux * vx + uy * vy)
         end
-        if radius == 0 or math.abs(turn) < math.rad(5) then
+        if radius == 0 or math.abs(turn) < math.rad(30) then
             table.insert(result, corner)
         else
-            local trim = radius * math.tan(math.abs(turn) / 2)
+            local trim = math.min(radius * math.tan(math.abs(turn) / 2),
+                distance(before, corner), distance(corner, after))
             local from = between(corner, before, trim / distance(corner, before))
             local to = between(corner, after, trim / distance(corner, after))
             local middle = between(from, to, 0.5)
-            local toCenter = radius / math.cos(turn / 2) / distance(corner, middle)
+            local toCenter = trim / math.sin(math.abs(turn) / 2) / distance(corner, middle)
             local center = between(corner, middle, toCenter)
             table.insert(result, from)
             table.insert(result, point(to.x, to.y, {x = center.x, y = center.y, ccw = turn > 0}))
@@ -220,9 +225,13 @@ end
 -- One line around every key, joined across the gaps at the back
 local function snake(job, cut, offset, clearance)
     local path = {point(cut.startX, cut.backY)}
+    local function side(key, name)
+        local whole = sidePath(key, name, offset, job.shoulderLength, job.lipFillet, clearance)
+        local _, front = splitAtY(roundCorners(whole, cut.cornerRadius), cut.backY)
+        return front
+    end
     for _, key in ipairs(job.keys) do
-        local _, left = splitAtY(sidePath(key, "left", offset, job.shoulderLength, job.lipFillet, clearance), cut.backY)
-        local _, right = splitAtY(sidePath(key, "right", offset, job.shoulderLength, job.lipFillet, clearance), cut.backY)
+        local left, right = side(key, "left"), side(key, "right")
         append(path, left)
         append(path, reversed(right))
     end
@@ -340,6 +349,16 @@ local function topRough(program, job)
         return result
     end
 
+    -- An S-curve out to the next loop, moving toward the back along the left wall
+    local function stepOut(from, to)
+        local radius = distance(from, to) ^ 2 / 4 / (from.x - to.x)
+        local middle = between(from, to, 0.5)
+        return {
+            point(middle.x, middle.y, {x = from.x - radius, y = from.y, ccw = true}),
+            point(to.x, to.y, {x = to.x + radius, y = to.y, ccw = false}),
+        }
+    end
+
     for gap = 0, #job.keys do
         local leftKey, rightKey = job.keys[gap], job.keys[gap + 1]
         local leftStep = leftKey and leftKey.size.rightStep or 0
@@ -368,6 +387,8 @@ local function topRough(program, job)
             -- Inner loops stay in the wide part, so they follow the tails straight past the shoulder
             local innerLeft, innerRight = walls(i * inset, job.shoulderLength - 0.500)
             table.insert(loops, loop(innerLeft, innerRight, cut.backY - i * inset, wideFrontY + i * inset, startY))
+            -- The first loop ends at the bottom of its ramp, and each later one starts a step further on
+            startY = startY + (i == innerLoops and rampLength or 0) + cut.joinLength
         end
         table.insert(loops, loop(leftWall, rightWall, cut.backY, cut.frontY, startY))
         loops[1] = ramped(loops[1])
@@ -381,28 +402,30 @@ local function topRough(program, job)
         program.rapidZ(job.keyHeight + 0.265)
         program.feedZ(rampZ, cut.plungeFeed)
         program.follow({table.remove(loops[1], 1), table.remove(loops[1], 1)}, cut.rampFeed)
-        for _, path in ipairs(loops) do program.follow(path, cut.feed) end
+        for i, path in ipairs(loops) do
+            if i > 1 then program.follow(stepOut(loops[i - 1][#loops[i - 1]], path[1]), cut.feed) end
+            program.follow(path, cut.feed)
+        end
         program.rapidZ(job.keyHeight + cut.retract)
     end
     program.finish(cut)
 end
 
-local function topFinish(program, job)
-    local cut = CUTS.topFinish
-    local path = snake(job, cut, cut.offset)
-    program.start(cut, path[1])
-    program.rapidZ(job.keyHeight + PLASTIC + 0.020)
-    program.feedZ(job.keyHeight + cut.above, cut.plungeFeed)
-    program.follow(path, cut.feed)
-    program.rapidZ(job.keyHeight + cut.retract)
-    program.finish(cut)
+-- Makes the function that takes a top tool to a point and down into the plastic.
+-- The first time, it also changes to the tool.
+local function plunger(program, job, cut)
+    local started = false
+    return function(first)
+        if started then program.rapid(first.x, first.y) else program.start(cut, first) end
+        started = true
+        program.rapidZ(job.keyHeight + PLASTIC + 0.020)
+        program.feedZ(job.keyHeight + cut.above, cut.plungeFeed)
+    end
 end
 
--- Cleans the inside corner where the tail meets the shoulder, which the
--- top finish tool is too big to reach
-local function corners(program, job)
-    local cut = CUTS.corners
-    local started = false
+-- Goes into every inside corner where a tail meets the shoulder, once for each of the
+-- cut's passRadii. moveTo(first) brings the tool to the start of each corner.
+local function cornerPasses(program, job, cut, feed, moveTo, lift)
     for _, key in ipairs(job.keys) do
         for _, side in ipairs({"left", "right"}) do
             local size = key.size
@@ -427,26 +450,43 @@ local function corners(program, job)
                 end
                 back = place(size, back)
 
-                local first = place(size, path)[1]
-                if started then program.rapid(first.x, first.y) else program.start(cut, first) end
-                started = true
-                program.rapidZ(job.keyHeight + PLASTIC + 0.020)
-                program.feedZ(job.keyHeight + cut.above, cut.plungeFeed)
+                moveTo(place(size, path)[1])
                 for pass, radius in ipairs(cut.passRadii) do
-                    if pass > 1 then program.follow({back[2]}, cut.feed) end
-                    program.follow(place(size, roundCorners(path, radius)), cut.feed)
+                    if pass > 1 then program.follow({back[2]}, feed) end
+                    program.follow(place(size, roundCorners(path, radius)), feed)
                 end
-                program.rapidZ(job.keyHeight + cut.retract)
+                lift()
             end
         end
     end
+end
+
+local function topFinish(program, job)
+    local cut = CUTS.topFinish
+    local goDown = plunger(program, job, cut)
+    local function lift() program.rapidZ(job.keyHeight + cut.retract) end
+
+    cornerPasses(program, job, CUTS.cornerBites, cut.feed, goDown, lift)
+    local path = snake(job, cut, cut.offset)
+    goDown(path[1])
+    program.follow(path, cut.feed)
+    lift()
+    program.finish(cut)
+end
+
+-- Cleans the inside corner where the tail meets the shoulder, which the
+-- top finish tool is too big to reach
+local function corners(program, job)
+    local cut = CUTS.corners
+    local goDown = plunger(program, job, cut)
+    cornerPasses(program, job, cut, cut.feed, goDown, function() program.rapidZ(job.keyHeight + cut.retract) end)
     program.finish(cut)
 end
 
 local function chamfer(program, job)
     local cut = CUTS.chamfer
     local tipZ = job.keyHeight + PLASTIC - job.edgeChamfer - cut.tipBelowEdge
-    for pass, extra in ipairs(cut.extraOffsets[job.half]) do
+    for pass, extra in ipairs(cut.extraOffsets) do
         local path = snake(job, cut, cut.offset + extra,
             {shoulder = cut.shoulderClearance, tail = cut.tailClearance})
         if pass == 1 then program.start(cut, path[1]) else program.rapid(path[1].x, path[1].y) end
@@ -463,7 +503,8 @@ local function frontDepths(job, cut)
     return {job.keyHeight + PLASTIC - cut.firstDepth, cut.bottomZ}
 end
 
--- Removes the front plastic between keys, working back in thin side-to-side cuts
+-- Removes the front plastic between keys, working back in thin cuts from left to right,
+-- so the tool always cuts conventionally. It returns through the space it has just cleared.
 local function frontRough(program, job)
     local cut = CUTS.frontRough
     local reach = cut.diameter / 2 + cut.stockToLeave
@@ -483,7 +524,7 @@ local function frontRough(program, job)
                 rightKey and limit(rightKey, "left", y) or cut.endX
         end
         local rows = math.ceil((cut.lastY - cut.firstY) / cut.stepover)
-        local firstX = rowEnds(cut.firstY)
+        local firstX = rowEnds(cut.firstY) + (cut.firstY - cut.startY) / 2
 
         for i, depth in ipairs(frontDepths(job, cut)) do
             if gap == 0 and i == 1 then
@@ -493,12 +534,27 @@ local function frontRough(program, job)
             end
             program.rapidZ(job.keyHeight + PLASTIC + 0.100)
             program.feedZ(depth, cut.plungeFeed)
+            local turn = cut.turnRadius
+            local returnY = cut.startY
+            local outline = {}
             for row = 0, rows do
                 local y = cut.firstY + (cut.lastY - cut.firstY) * row / rows
                 local from, to = rowEnds(y)
-                if row % 2 == 1 then from, to = to, from end
-                program.follow({point(from, y), point(to, y)}, cut.feed)
+                local entry = (y - returnY) / 2
+                program.follow({point(from + entry, returnY)}, cut.returnFeed)
+                program.follow({
+                    point(from + entry, y, {x = from + entry, y = y - entry, ccw = false}),
+                    point(to - turn, y),
+                    point(to - turn, y - 2 * turn, {x = to - turn, y = y - turn, ccw = false}),
+                }, cut.feed)
+                returnY = y - 2 * turn
+                table.insert(outline, row + 1, point(from, y))
+                table.insert(outline, row + 2, point(to, y))
             end
+            -- The rounded turns leave a little beside the keys: follow both keys and the last row once
+            table.insert(outline, 1, point(outline[1].x, cut.startY))
+            program.follow({outline[1]}, cut.returnFeed)
+            program.follow(roundCorners(outline, cut.trimRadius), cut.feed)
             -- Come away from the plastic before lifting
             local x1, x2 = rowEnds(cut.lastY)
             program.follow({point((x1 + x2) / 2, cut.startY)}, cut.feed)
