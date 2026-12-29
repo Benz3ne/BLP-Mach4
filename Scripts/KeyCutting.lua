@@ -390,8 +390,9 @@ local function readHalf(piano, name)
         half.keys[position] = key
     end
 
-    local validation = readFile(base .. "_ValidationReport.txt") or ""
-    for problem in validation:gmatch("!!%s*([^\r\n]+)") do
+    local validation = readFile(base .. "_ValidationReport.txt")
+    if validation then half.fullReport = base .. "_ValidationReport.txt" end
+    for problem in (validation or ""):gmatch("!!%s*([^\r\n]+)") do
         table.insert(half.problems, (problem:gsub("%s+", " ")))
     end
     return half
@@ -731,8 +732,9 @@ function KeyCutting.Panel(parent)
     local function fileStamp(name)
         local folder = piano .. "_" .. name
         local base = LOGS .. folder .. "\\" .. folder
-        return string.format("%s %s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
-            fileTime(base .. "_AfterTrim_Report.txt"), fileTime(base .. ".tap"))
+        return string.format("%s %s %s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
+            fileTime(base .. "_ValidationReport.txt"), fileTime(base .. "_AfterTrim_Report.txt"),
+            fileTime(base .. ".tap"))
     end
 
     -- Reads each half whose files changed. Returns true if one did.
@@ -930,14 +932,23 @@ function KeyCutting.Panel(parent)
 
     local function drawProblems(dc)
         local area, problems = PROBLEMS, halves[halfName].problems
+        local fullReport = halves[halfName].fullReport
         box(dc, area.x, area.y, area.w, area.h, COLOR.card, COLOR.border)
+        if fullReport then
+            local buttonX, buttonY = area.x + area.w - 126, area.y + 5
+            box(dc, buttonX, buttonY, 120, 24, "#DDE3E9", COLOR.blue)
+            centered(dc, "View full report", buttonX, buttonY, 120, 24, 12, COLOR.text, true)
+            tapArea(buttonX, buttonY, 120, 24, function()
+                wx.wxExecute('notepad.exe "' .. fullReport .. '"')
+            end)
+        end
         local x, y = area.x + 10, area.y + 8
         if #problems == 0 then
             text(dc, "No probe check warnings", x, y, 13, COLOR.faint)
             return
         end
         text(dc, "Probe check warnings", x, y, 14, COLOR.amber, true)
-        y = y + 22
+        y = y + 26
         for i = 1, math.min(3, #problems) do
             y = wrapped(dc, problems[i], x, y, area.w - 20, 11, COLOR.text) + 4
         end
