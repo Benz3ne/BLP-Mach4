@@ -2795,8 +2795,10 @@ UIStates = {
 
     btnPause = {
         check = {signal = mc.OSIG_FEEDHOLD},
-        states = {on = {bg = "#FFFF00", fg = "#000000", label = "PAUSED"},
-                  off = {bg = "#C0C0C0", fg = "#000000", label = "Pause"}}
+        flashFreq = 5,
+        states = {on = {bg = "#FF8800", fg = "#000000", label = "PAUSED"},
+                  on_flash = {bg = "#4B4B4B", fg = "#FFFFFF", label = "PAUSED"},
+                  off = {bg = "#FFFF00", fg = "#000000", label = "Pause"}}
     },
 
     btnToggleSpindle = {
@@ -3172,7 +3174,7 @@ KEYTOP_SETTINGS = {
             {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
              tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."},
             {var = 568, label = "Front Trim Y (G55)", unit = "in", default = -1.1893,
-             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe finished keytop edge and the shaping cuts don't move with it."}
+             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe shaping toolpath's front cuts move with it. Don't change it between a piano's trim and its shaping."}
         }
     },
     {
