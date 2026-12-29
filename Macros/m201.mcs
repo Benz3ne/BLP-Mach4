@@ -1,5 +1,5 @@
 function m201()
     local inst = mc.mcGetInstance()
-    ProbeScripts.ProbeZ(inst)
+    ProbeScripts.RunProbing(inst, ProbeScripts.ProbeZ)
     return mc.MERROR_NOERROR
 end

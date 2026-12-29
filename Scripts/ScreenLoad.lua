@@ -2474,6 +2474,12 @@ BufferLevelHistory = {}
 BufferLevelHistoryIndex = 0
 BufferLevelHistoryMax = 50  -- 5 seconds at 100ms intervals
 BufferLevelRegHandle = nil  -- Cached register handle
+
+-- The feed, rapid and spindle controls lock during a tool change (PV 499) and while probing (PV 497)
+function OverridesLocked(inst)
+    return mc.mcCntlGetPoundVar(inst, 499) == 1 or mc.mcCntlGetPoundVar(inst, 497) == 1
+end
+
 UIStates = {
     -- Maintenance button: amber when anything is overdue. Its Left Up
     -- script in the Screen Editor should be: MaintenanceDialog()
@@ -2803,54 +2809,46 @@ UIStates = {
 
     btnToggleSpindle = {
         check = {signal = mc.OSIG_SPINDLEON},
+        disabled = OverridesLocked,
         states = {on = {bg = "#00FF00", fg = "#000000", label = "Spindle\nON"},
-                off = {bg = "#4B4B4B", fg = "#FFFFFF", label = "Spindle\nOFF"}}
+                off = {bg = "#4B4B4B", fg = "#FFFFFF", label = "Spindle\nOFF"},
+                disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
-    -- === OVERRIDE BUTTONS (disabled during M6 using #499 flag) ===
+    -- === OVERRIDE BUTTONS (disabled by OverridesLocked) ===
 
     -- Feed Rate Override buttons
     btnFRO200 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO150 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO100 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO50 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO5 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
@@ -2858,27 +2856,21 @@ UIStates = {
     -- Rapid Rate Override buttons
     btnRRO100 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnRRO50 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnRRO10 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
@@ -2886,45 +2878,35 @@ UIStates = {
     -- Spindle RPM Override buttons
     btnSRO150 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO125 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO100 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO75 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO50 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
@@ -3050,9 +3032,9 @@ function UpdateDynamicLabels()
         scr.SetProperty('lblBufferRecentLow', 'Label', string.format("%.1f", minLevel))
     end
 
-    -- Disable override sliders and DROs during M6
-    local inM6 = mc.mcCntlGetPoundVar(inst, 499) == 1
-    local enabledStr = inM6 and '0' or '1'
+    -- Disable Feed Hold and the override sliders and DROs during M6 and probing
+    local enabledStr = OverridesLocked(inst) and '0' or '1'
+    scr.SetProperty('togFeedHold', 'Enabled', enabledStr)
     -- Disable sliders
     scr.SetProperty('slideFRO', 'Enabled', enabledStr)
     scr.SetProperty('slideRRO', 'Enabled', enabledStr)

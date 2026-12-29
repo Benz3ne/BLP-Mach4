@@ -402,6 +402,26 @@ function ProbeScripts.StopIfNotHomed(inst)
     end
 end
 
+-- Runs a probing routine at 100% feed and rapid. PV 497 tells the screen to lock the
+-- feed, rapid and spindle controls until the routine finishes, stops or fails.
+function ProbeScripts.RunProbing(inst, routine, ...)
+    local savedFRO = mc.mcCntlGetFRO(inst)
+    local savedRRO = mc.mcCntlGetRRO(inst)
+
+    mc.mcCntlSetPoundVar(inst, 497, 1)
+    mc.mcCntlSetFRO(inst, 100)
+    mc.mcCntlSetRRO(inst, 100)
+
+    local finished, result, message = pcall(routine, inst, ...)
+
+    mc.mcCntlSetFRO(inst, savedFRO)
+    mc.mcCntlSetRRO(inst, savedRRO)
+    mc.mcCntlSetPoundVar(inst, 497, 0)
+
+    if not finished then error(result, 0) end
+    return result, message
+end
+
 -- Same as Probe, but stops the script on a miss so a false 0 is never used as a measurement
 function ProbeScripts.ProbeOrStop(inst, direction, ...)
     local edge, success = ProbeScripts.Probe(inst, direction, ...)

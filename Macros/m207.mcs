@@ -1,5 +1,5 @@
 function m207()
     local inst = mc.mcGetInstance()
-    ProbeScripts.CalibrateProbeOffset(inst)
+    ProbeScripts.RunProbing(inst, ProbeScripts.CalibrateProbeOffset)
     return mc.MERROR_NOERROR
 end

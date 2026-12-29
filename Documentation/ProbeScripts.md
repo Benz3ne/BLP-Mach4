@@ -75,9 +75,10 @@ All functions are accessed via `ProbeScripts.FunctionName()`.
 | 392 | Last probe work position |
 | 393 | Probe success flag (0 or 1) |
 
-### System State (PV 499, 540-541, 550)
+### System State (PV 497, 499, 540-541, 550)
 | PV | Description |
 |----|-------------|
+| 497 | Probing in-progress flag, set by RunProbing. Locks the feed, rapid and spindle controls |
 | 499 | M6 tool change in-progress flag (1 = in progress, 0 = complete) |
 | 540 | Left bore X position in **machine** coordinates (keytop fixture) |
 | 541 | Left bore Y position in **machine** coordinates (keytop fixture) |

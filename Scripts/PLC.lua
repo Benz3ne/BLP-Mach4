@@ -24,6 +24,11 @@ function PLC(inst)
         if mc.mcCntlGetPoundVar(inst, 499) == 1 then
             mc.mcCntlSetPoundVar(inst, 499, 0)
         end
+
+        -- Same for the probing flag, when a stop kills the macro before it clears it
+        if mc.mcCntlGetPoundVar(inst, 497) == 1 then
+            mc.mcCntlSetPoundVar(inst, 497, 0)
+        end
     end
 
     -- Check for dialog request

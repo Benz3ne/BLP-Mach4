@@ -1,5 +1,5 @@
 function m211()
     local inst = mc.mcGetInstance()
-    ProbeScripts.FinalKeytopShaping(inst)
+    ProbeScripts.RunProbing(inst, ProbeScripts.FinalKeytopShaping)
     return mc.MERROR_NOERROR
 end

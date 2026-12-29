@@ -1,5 +1,5 @@
 function m209()
     local inst = mc.mcGetInstance()
-    ProbeScripts.ProbeToolPosition(inst)
+    ProbeScripts.RunProbing(inst, ProbeScripts.ProbeToolPosition)
     return mc.MERROR_NOERROR
 end
