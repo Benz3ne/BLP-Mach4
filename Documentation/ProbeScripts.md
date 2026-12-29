@@ -613,8 +613,8 @@ Probes a tool holder to measure and save pocket position.
 - Single-tap calibration with offset compensation
 - Fixture ID detection via 10-bit binary holes
 - Auto-detect lower/upper key set from shoulder geometry
-- Top (two touches) and front of every key
-- Placement check before the long side probing: too high, too low, too far forward or back, tilted. Limits are PV 546-549 in Keytop Settings
+- Top and front of every key
+- Placement check before the long side probing: higher or lower than the neighboring keys, too far forward or back. Limits are PV 546-548 in Keytop Settings
 - Sides, front and shoulders are probed 0.15" below that key's own top
 - X edge probing at 6 Y positions with linearity analysis
 - Extra probe points when linearity threshold exceeded

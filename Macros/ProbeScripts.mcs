@@ -3759,26 +3759,35 @@ function ProbeScripts.CompareProbes(mainCsv, afterCsv)
     return lines, largest
 end
 
--- Compares each key with the median of all keys. Returns one line for each key that looks
--- badly placed. keys = {pianoKey, top, topNearFront, front}, topSpan = distance between the
--- two tops, limits = {height, front} in inches and {tilt} in degrees.
-function ProbeScripts.FindMisplacedKeys(keys, topSpan, limits)
-    local tops, fronts = {}, {}
-    for _, key in ipairs(keys) do
-        table.insert(tops, key.top)
-        table.insert(fronts, key.front)
+-- Compares each key's height with its neighbors, and its front with the median of all keys.
+-- Returns one line for each key that looks badly placed.
+-- keys = {pianoKey, top, front}, limits = {height, front} in inches.
+function ProbeScripts.FindMisplacedKeys(keys, limits)
+    local NEIGHBORS = 4  -- the closest keys: two on each side, or more from one side at the ends
+
+    local fronts = {}
+    for _, key in ipairs(keys) do table.insert(fronts, key.front) end
+    local usualFront = medianOf(fronts)
+
+    -- Median, so one badly seated key doesn't make the keys next to it look wrong
+    local function neighborHeight(position)
+        local first = math.max(1, math.min(position - NEIGHBORS / 2, #keys - NEIGHBORS))
+        local tops = {}
+        for i = first, first + NEIGHBORS do
+            if i ~= position then table.insert(tops, keys[i].top) end
+        end
+        return medianOf(tops)
     end
-    local usualTop, usualFront = medianOf(tops), medianOf(fronts)
 
     local lines = {}
     for position, key in ipairs(keys) do
         local problems = {}
 
-        local height = key.top - usualTop
+        local height = key.top - neighborHeight(position)
         if height > limits.height then
-            table.insert(problems, string.format("%.3f\" too high (not fully seated?)", height))
+            table.insert(problems, string.format("%.3f\" higher than its neighbors (not fully seated?)", height))
         elseif height < -limits.height then
-            table.insert(problems, string.format("%.3f\" too low", -height))
+            table.insert(problems, string.format("%.3f\" lower than its neighbors", -height))
         end
 
         local front = key.front - usualFront
@@ -3786,11 +3795,6 @@ function ProbeScripts.FindMisplacedKeys(keys, topSpan, limits)
             table.insert(problems, string.format("%.3f\" too far back", front))
         elseif front < -limits.front then
             table.insert(problems, string.format("%.3f\" too far forward", -front))
-        end
-
-        local tilt = math.deg(math.atan((key.topNearFront - key.top) / topSpan))
-        if math.abs(tilt) > limits.tilt then
-            table.insert(problems, string.format("tilted %.1f degrees, front end %s", math.abs(tilt), tilt > 0 and "high" or "low"))
         end
 
         if #problems > 0 then
@@ -3895,7 +3899,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local X_OUTLIER_THRESHOLD = 0.012 -- chip/outlier threshold for X edge validation
     local safeTraverseZ = 2.0  -- safe Z height in work coords
     local ID_HOLE_DEPTH_THRESHOLD = -0.05  -- halfway between 0 and -0.1
-    local TOP_SPAN = 0.9  -- between the two touches on each key's top, front to back
     local NUM_KEYS = 26  -- total white keys per section
 
     -- Y positions for X edge probing
@@ -3927,7 +3930,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local TEST_KEYS = nil
     local keyHalfName = nil
     local traverseHeight  -- calculated after Z probing
-    local keys = {}  -- per key: pianoKey, top, topNearFront, front, probeZ (depth for its sides, front and shoulders)
+    local keys = {}  -- per key: pianoKey, top, front, probeZ (depth for its sides, front and shoulders)
     local keyValidation = {}  -- shoulder step data per key for placement validation
     local xOutlierAdjustments = {}  -- keys with auto-excluded chip/outlier X measurements
     local shoulderYBackValues = {}  -- back/shoulder Y readings, for shoulder length consistency check
@@ -4495,27 +4498,22 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
 
     local zProbeData = {}
-    local topHeights, allTops = {}, {}
+    local topHeights = {}
 
     for keyIndex = 1, NUM_KEYS do
         local keyX = FIRST_KEY_X + (keyIndex - 1) * KEY_SPACING
         local pianoKey = TEST_KEYS[keyIndex][1]
         local enumKey = TEST_KEYS[keyIndex][2]
 
-        -- Two touches: the key height, then near the front to see if the key is tilted
-        local heights = {}
-        for i, keyY in ipairs({0, -TOP_SPAN}) do
-            if not ProbeScripts.ProtectedMove(inst, "work", keyX, keyY, nil, 300) then
-                reportFile:close()
-                return false
-            end
-            heights[i] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5) - calibrationOffsets["-Z"]
-            table.insert(allTops, heights[i])
+        if not ProbeScripts.ProtectedMove(inst, "work", keyX, 0, nil, 300) then
+            reportFile:close()
+            return false
         end
+        local zHeight = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
+        zHeight = zHeight - calibrationOffsets["-Z"]
 
-        keys[keyIndex] = {pianoKey = pianoKey, top = heights[1], topNearFront = heights[2],
-            probeZ = heights[1] - PROBE_DROP_DEPTH}
-        table.insert(topHeights, heights[1])
+        keys[keyIndex] = {pianoKey = pianoKey, top = zHeight, probeZ = zHeight - PROBE_DROP_DEPTH}
+        table.insert(topHeights, zHeight)
 
         table.insert(zProbeData, {
             enumKey = enumKey,
@@ -4523,11 +4521,11 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
             direction = 5,
             x = keyX,
             y = 0,
-            z = heights[1],
+            z = zHeight,
             timestamp = os.date("%Y-%m-%d %H:%M:%S")
         })
 
-        writeReport(string.format("Key %d top: Z=%.4f  near front Z=%.4f", pianoKey, heights[1], heights[2]))
+        writeReport(string.format("Key %d top: Z=%.4f", pianoKey, zHeight))
     end
 
     -- Write Z probe data to CSV
@@ -4539,8 +4537,8 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     -- Key height: median of all keys -- the same value the Fusion add-in sets
     -- as KeyHeight, so one low/high key can't shift it.
     local keyHeightZ = medianOf(topHeights)
-    local highestZ = math.max(table.unpack(allTops))
-    local lowestZ = math.min(table.unpack(allTops))
+    local highestZ = math.max(table.unpack(topHeights))
+    local lowestZ = math.min(table.unpack(topHeights))
 
     traverseHeight = highestZ + 0.5
 
@@ -4604,10 +4602,9 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     -- ========== KEY PLACEMENT ==========
     -- Checked here, before the long side probing, so a badly placed key is fixed early.
 
-    local misplacedKeys = ProbeScripts.FindMisplacedKeys(keys, TOP_SPAN, {
+    local misplacedKeys = ProbeScripts.FindMisplacedKeys(keys, {
         height = mc.mcCntlGetPoundVar(inst, 546),
-        front = mc.mcCntlGetPoundVar(inst, 547),
-        tilt = mc.mcCntlGetPoundVar(inst, 549)
+        front = mc.mcCntlGetPoundVar(inst, 547)
     })
     for _, problem in ipairs(misplacedKeys) do writeReport("KEY PLACEMENT: " .. problem) end
 

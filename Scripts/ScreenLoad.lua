@@ -3173,13 +3173,11 @@ KEYTOP_SETTINGS = {
         title = "Probe Keys: Key Placement Limits",
         settings = {
             {var = 546, label = "Height Difference", unit = "in", default = 0.025,
-             tooltip = "Probe Keys warns about keys this much higher or lower than the median key."},
+             tooltip = "Probe Keys warns about keys this much higher or lower than the keys next to them."},
             {var = 547, label = "Front Position", unit = "in", default = 0.020,
              tooltip = "Probe Keys warns about keys this much further forward or back than the median key."},
             {var = 548, label = "Turned", unit = "deg", default = 1.0,
-             tooltip = "Probe Keys warns when a key is turned left or right by more than this."},
-            {var = 549, label = "Tilted", unit = "deg", default = 1.0,
-             tooltip = "Probe Keys warns when one end of a key sits higher than the other by more than this angle."}
+             tooltip = "Probe Keys warns when a key is turned left or right by more than this."}
         }
     },
     {
