@@ -1,0 +1,299 @@
+-- ===== KEY JOB =====
+-- The probed data of one half of a piano, and its shaping toolpath.
+--
+-- KeyJob.makeToolpath works out the toolpath from the data as it is now and writes the
+-- half's .tap file. The Key Cutting tab (KeyCutting.lua) does this as soon as the keys are
+-- trimmed, and Final Keytop Shaping (M211) does it again right before it cuts, so an
+-- outdated toolpath is never used.
+--
+-- Loaded with dofile by both. Needs ProbeScripts.mcs.
+
+local KeyJob = {}
+
+local ROOT = "C:\\Mach4Hobby\\Profiles\\BLP\\"
+local LOGS = ROOT .. "Logs\\"
+
+local KeyToolpaths = dofile(ROOT .. "Scripts\\KeyToolpaths.lua")
+
+local inst = mc.mcGetInstance()
+
+-- Pound variables set in the Keytop Settings window (ScreenLoad.lua)
+local LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR = 542, 543
+local EDGE_CHAMFER_VAR, LIP_FILLET_VAR = 566, 567
+
+local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail above
+local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
+
+
+-- ---------- Reading files ----------
+
+local function readFile(path)
+    local file = io.open(path, "r")
+    if not file then return nil end
+    local content = file:read("*a")
+    file:close()
+    return content
+end
+
+local function lastMatch(text, pattern)
+    local found = nil
+    for value in text:gmatch(pattern) do found = value end
+    return found
+end
+
+local function reportTime(stamp)
+    local y, mo, d, h, mi, s = stamp:match("(%d+)-(%d+)-(%d+) (%d+):(%d+):(%d+)")
+    return os.time({year = y, month = mo, day = d, hour = h, min = mi, sec = s})
+end
+
+
+-- ---------- Keys ----------
+
+local NOTES = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
+
+local function noteName(key)
+    return NOTES[(key + 20) % 12 + 1]
+end
+
+local function whiteKeys(half)
+    local keys = {}
+    local first, last = 1, 44
+    if half == "Upper" then first, last = 45, 88 end
+    for key = first, last do
+        if #noteName(key) == 1 then table.insert(keys, key) end
+    end
+    return keys
+end
+
+-- Which sides of the key are cut away for its black keys
+local function shoulders(key)
+    if key == 1 then return false, true end
+    if key == 88 then return false, false end
+    local note = noteName(key)
+    local left = note == "B" or note == "E" or note == "D" or note == "G" or note == "A"
+    local right = note == "F" or note == "C" or note == "D" or note == "G" or note == "A"
+    return left, right
+end
+
+local function rotate(x, y, degrees, cx, cy)
+    local c, s = math.cos(math.rad(degrees)), math.sin(math.rad(degrees))
+    return (x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy
+end
+
+-- Size and position of one key from its probed points.
+-- Keep in sync with calculate_key_params() in KeytopParametricUpdate.py.
+local function measureKey(key, points)
+    local left, right, front = points[1], points[2], points[3]
+    if #left == 0 or #right == 0 then return nil end
+
+    if #front == 0 then
+        local leftX, rightX = math.huge, -math.huge
+        for _, p in ipairs(left) do leftX = math.min(leftX, p.x) end
+        for _, p in ipairs(right) do rightX = math.max(rightX, p.x) end
+        front = {{x = leftX, y = -1.2}, {x = rightX, y = -1.2}}
+    end
+
+    local cx, cy, count = 0, 0, 0
+    for _, side in ipairs({left, right, front}) do
+        for _, p in ipairs(side) do cx, cy, count = cx + p.x, cy + p.y, count + 1 end
+    end
+    cx, cy = cx / count, cy / count
+    local angle = ProbeScripts.OptimizeKeyAngle(left, right, front)
+
+    -- Outermost reading on the flat front of the key, and the first reading on the tail.
+    -- sign is -1 for the left wall and 1 for the right wall.
+    local function wall(side, sign)
+        local flat, anyFront, tail, tailY = nil, nil, nil, math.huge
+        for _, p in ipairs(side) do
+            local x, y = rotate(p.x, p.y, angle, cx, cy)
+            if p.y > BAND_SPLIT_Y then
+                if y < tailY then tail, tailY = x, y end
+            else
+                if not anyFront or x * sign > anyFront * sign then anyFront = x end
+                if y >= LIP_Y and (not flat or x * sign > flat * sign) then flat = x end
+            end
+        end
+        return flat or anyFront, tail
+    end
+    local leftFront, leftTail = wall(left, -1)
+    local rightFront, rightTail = wall(right, 1)
+    if not (leftFront and rightFront and leftTail and rightTail) then return nil end
+
+    local frontYs = {}
+    for _, p in ipairs(front) do
+        local _, y = rotate(p.x, p.y, angle, cx, cy)
+        table.insert(frontYs, y)
+    end
+    local frontY = ProbeScripts.Median(frontYs)
+    local x1 = rotate(leftFront, frontY, -angle, cx, cy)
+    local x2 = rotate(rightFront, frontY, -angle, cx, cy)
+
+    local hasLeft, hasRight = shoulders(key)
+    return {
+        x = (x1 + x2) / 2,
+        angle = -angle,
+        width = rightFront - leftFront,
+        leftStep = hasLeft and leftTail - leftFront or 0,
+        rightStep = hasRight and rightFront - rightTail or 0,
+    }
+end
+
+
+-- ---------- Probed data ----------
+
+local function readProbedPoints(path)
+    local points = {}
+    for line in io.lines(path) do
+        local key, direction, x, y = line:match("^[%d.]+,(%d+),(%d),([^,]+),([^,]+)")
+        if key then
+            key, direction = tonumber(key), tonumber(direction)
+            points[key] = points[key] or {{}, {}, {}, {}, {}, lines = ""}
+            table.insert(points[key][direction], {x = tonumber(x), y = tonumber(y)})
+            points[key].lines = points[key].lines .. line
+        end
+    end
+    return points
+end
+
+local sizeCache = {}        -- finding a key's angle is slow, so it is done once per set of probed points
+
+local function cachedSize(number, points)
+    local id = number .. points.lines
+    sizeCache[id] = sizeCache[id] or measureKey(number, points)
+    return sizeCache[id]
+end
+
+-- The latest probing session in a half's report, and when each step last happened
+local function readSession(folder)
+    local base = LOGS .. folder .. "\\" .. folder
+    local report = readFile(base .. "_Report.txt") or ""
+    local session = {text = report:match(".*(===== ProbeKeys %a+ %- .*)$") or ""}
+    local function timeOf(line)
+        local stamp = lastMatch(session.text, "%[([%d%-: ]+)%] ===== " .. line)
+        return stamp and reportTime(stamp)
+    end
+    session.probedTime = timeOf("ProbeKeys %a+ Half Completed")
+    session.trimTime = timeOf("Initial Trim Started")
+    session.shapedTime = timeOf("Final Shaping Started")
+    return session
+end
+
+-- Position and size of every key of a half: {number, points, size}. A key that isn't
+-- completely probed has no size.
+local function readKeys(folder)
+    local csv = LOGS .. folder .. "\\" .. folder .. ".csv"
+    local points = wx.wxFileExists(csv) and readProbedPoints(csv) or {}
+    local keys = {}
+    for position, number in ipairs(whiteKeys(folder:match("%a+$"))) do
+        keys[position] = {number = number, points = points[number],
+            size = points[number] and cachedSize(number, points[number])}
+    end
+    return keys
+end
+
+
+-- ---------- Making the toolpath ----------
+
+-- The shoulder length and front corner radius a half's .tap was made with. Files made by
+-- Fusion don't say, but Fusion's log does.
+local function usedShoulder(folder)
+    local tap = readFile(LOGS .. folder .. "\\" .. folder .. ".tap") or ""
+    local shoulder, lipFillet = tap:match("SHOULDER=([%d.]+).- LIP=([%d.]+)")
+    if shoulder then return tonumber(shoulder), tonumber(lipFillet) end
+
+    local log = readFile(LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt") or ""
+    return tonumber(lastMatch(log, "ShoulderLength = ([%d.]+) in")
+            or lastMatch(log, "ShoulderLength" .. folder:match("%a+$") .. " = ([%d.]+) in")),
+        tonumber(lastMatch(log, "LipFillet = ([%d.]+) in"))
+end
+
+local function otherHalf(folder)
+    local otherName = folder:match("%a+$") == "Lower" and "Upper" or "Lower"
+    return (folder:gsub("%a+$", otherName)), otherName
+end
+
+-- Both halves share one shoulder length, so they meet at middle C. Once a half has been cut,
+-- its length stays. Before that it is the average of both halves near middle C.
+local function sharedShoulder(folder)
+    local mine = ProbeScripts.ReadShoulderInfo(folder)
+    local otherFolder = otherHalf(folder)
+    local other = ProbeScripts.ReadShoulderInfo(otherFolder)
+    local cutShoulder = mine.shaped and usedShoulder(folder)
+        or other and other.shaped and usedShoulder(otherFolder)
+    if cutShoulder then return cutShoulder end
+    if other and other.junction then return (mine.junction + other.junction) / 2 end
+    return mine.junction
+end
+
+-- What the operator has to confirm before this half is shaped, as a list of sentences
+local function questions(folder)
+    local session = readSession(folder)
+    local otherFolder, otherName = otherHalf(folder)
+    local list = {}
+    if session.shapedTime then
+        table.insert(list, "This half has already been shaped once.")
+    end
+    if not session.trimTime then
+        table.insert(list, "No trim is recorded since these keys were probed. Continue only if they were " ..
+            "already trimmed then. Otherwise the cut will be too high.")
+    end
+    if not ProbeScripts.ReadShoulderInfo(otherFolder) then
+        table.insert(list, "The " .. otherName .. " half isn't probed yet, so the two halves may not line up " ..
+            "at middle C.")
+    end
+    return list
+end
+
+-- Writes the half's shaping file from its data as it is now. Nothing moves.
+-- Returns nil, or why the file could not be made.
+local function makeToolpath(folder)
+    local base = LOGS .. folder .. "\\" .. folder
+    local keys = readKeys(folder)
+    local missing = {}
+    for _, key in ipairs(keys) do
+        if not key.size then table.insert(missing, key.number) end
+    end
+    if #missing > 0 then
+        return "There is no complete probe data for key " .. table.concat(missing, ", ") .. "."
+    end
+
+    local job = {half = folder:match("%a+$"), keys = keys, shoulderLength = sharedShoulder(folder),
+        keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv"),
+        lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
+        highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
+        edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
+        lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR)}
+
+    if not job.shoulderLength or not job.keyHeight then
+        return "The probe data has no shoulder length or key height. Probe the " .. job.half .. " half again."
+    end
+    local problems = KeyToolpaths.problems(job)
+    if #problems > 0 then
+        return table.concat(problems, "\n") .. "\n\nIf a measurement is wrong, probe the " .. job.half ..
+            " half again."
+    end
+    problems = KeyToolpaths.finishProblems(job)
+    if #problems > 0 then
+        return table.concat(problems, "\n") .. "\n\nChange the finish in Keytop Settings."
+    end
+
+    local built, gcode = pcall(KeyToolpaths.build, job)
+    if not built then return gcode end
+    local file = io.open(base .. ".tap", "w")
+    if not file then return "The toolpath file could not be written:\n" .. base .. ".tap" end
+    file:write(gcode)
+    file:close()
+    return nil
+end
+
+
+KeyJob.readFile = readFile
+KeyJob.reportTime = reportTime
+KeyJob.noteName = noteName
+KeyJob.readSession = readSession
+KeyJob.readKeys = readKeys
+KeyJob.usedShoulder = usedShoulder
+KeyJob.questions = questions
+KeyJob.makeToolpath = makeToolpath
+
+return KeyJob

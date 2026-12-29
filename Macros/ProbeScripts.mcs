@@ -5957,23 +5957,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             return false
         end
 
-        -- Look for shaping file matching the section (named {piano_id}.tap ending in _Upper.tap or _Lower.tap)
-        local pianoFolderPath = logsDir .. "\\" .. pianoFolder
-
-        local fileHandle = io.popen('dir "' .. pianoFolderPath .. '\\*_' .. keySection .. '.tap" /b /o-d 2>nul')
-        local files = fileHandle:read("*a")
-        fileHandle:close()
-
-        local firstFile = files:match("[^\r\n]+")
-        if firstFile then
-            shapingFilePath = pianoFolderPath .. "\\" .. firstFile
-            writeReport(string.format("Found shaping file: %s", shapingFilePath))
-        else
-            wx.wxMessageBox(string.format("No %s shaping file found for %s.\n\nPlease ensure Fusion360 has exported the shaping G-code.", keySection, pianoFolder),
-                "Shaping File Not Found", wx.wxOK + wx.wxICON_ERROR)
-            mc.mcCntlGcodeExecuteWait(inst, "G69")
-            return false
-        end
+        shapingFilePath = logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap"
 
     else
         -- User selected a specific file
@@ -5996,6 +5980,35 @@ function ProbeScripts.FinalKeytopShaping(inst)
             mc.mcCntlGcodeExecuteWait(inst, "G69")
             return false
         end
+    end
+
+    -- ========== MAKE THE TOOLPATH ==========
+
+    -- The half's own file is made again from its data as it is now, so an outdated one is
+    -- never cut. Any other file the operator picked is used as it is.
+    if shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
+        local KeyJob = dofile("C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\KeyJob.lua")
+
+        local questions = KeyJob.questions(pianoFolder)
+        if #questions > 0 then
+            local result = wx.wxMessageBox(string.format("%s\n\n%s\n\nContinue?", pianoFolder, table.concat(questions, "\n\n")),
+                "Check before shaping", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
+            if result ~= wx.wxYES then
+                mc.mcCntlCloseGCodeFile(inst)
+                mc.mcCntlGcodeExecuteWait(inst, "G69")
+                return false
+            end
+        end
+
+        local problem = KeyJob.makeToolpath(pianoFolder)
+        if problem then
+            wx.wxMessageBox(string.format("The toolpath for %s can't be made, so nothing will be cut.\n\n%s", pianoFolder, problem),
+                "No Toolpath", wx.wxOK + wx.wxICON_ERROR)
+            mc.mcCntlCloseGCodeFile(inst)
+            mc.mcCntlGcodeExecuteWait(inst, "G69")
+            return false
+        end
+        writeReport("Toolpath made from the current probe data")
     end
 
     -- Verify file exists

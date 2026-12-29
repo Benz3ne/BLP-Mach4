@@ -6,7 +6,8 @@
 -- Lua Panels can't see ScreenLoad.lua's functions, so this file stands alone.
 --
 -- Probe, Trim, Check, Shape and Set G55 run macros (M208, M210, M219, M211, M218).
--- Make works out the toolpaths here with KeyToolpaths.lua and writes the half's .tap file.
+-- The toolpath is made here (KeyJob.lua) as soon as a half is trimmed, and again whenever its
+-- data or the Keytop Settings change. M211 makes it once more right before it cuts.
 -- View toolpath in 3D opens ToolpathView.lua in its own window.
 
 local KeyCutting = {}
@@ -17,8 +18,10 @@ local TRIM_SETUP_FILE = ROOT .. "Temp\\TrimSetup.txt"  -- names the half that ca
 local NEW_PIANO = "New piano"                      -- picker entry that shows a blank job
 
 dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle and shoulder math
-local KeyToolpaths = dofile(ROOT .. "Scripts\\KeyToolpaths.lua")
+local KeyJob = dofile(ROOT .. "Scripts\\KeyJob.lua")
 local ToolpathView = dofile(ROOT .. "Scripts\\ToolpathView.lua")
+
+local readFile, reportTime, noteName = KeyJob.readFile, KeyJob.reportTime, KeyJob.noteName
 
 local inst = mc.mcGetInstance()
 
@@ -35,26 +38,24 @@ local FIRST_KEY_X, KEY_SPACING, KEYS_PER_HALF =
 local DATUM_Y = -1.25               -- shoulder length and key rotation start here
 local FRONT_Y = -1.351              -- front edge of the finished keytop
 local TAIL_Y = 5.2
-local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail above
-local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
 local DEFAULT_CORNER_RADIUS = 0.085
 
 -- The top finish pass runs around every key, so it shows where the toolpath puts each one
 local CHECK_TOOL = 19
 local CHECK_TOOL_RADIUS = 0.114
 local CHECK_LIMIT = 0.003
+local WALL_LENGTH = 0.5           -- an outline piece longer than this is a side of the key
+local FRONT_END_Y = 0             -- sides starting below this are the front's, which other tools cut
 
 local STEPS = {
     {title = "Probe keys",       button = "Probe", macro = "M208"},
     {title = "Trim old keytops", button = "Trim",  macro = "M210"},
     {title = "Check after trim", button = "Check", macro = "M219"},
-    {title = "Make toolpath",    button = "Make"},
     {title = "Shape keytops",    button = "Shape", macro = "M211"},
 }
 
--- Pound variables set in the Keytop Settings window (ScreenLoad.lua)
-local LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR = 542, 543
-local EDGE_CHAMFER_VAR, LIP_FILLET_VAR = 566, 567
+-- Pound variables the toolpath depends on, set in the Keytop Settings window (ScreenLoad.lua)
+local TOOLPATH_SETTINGS = {542, 543, 566, 567}
 
 local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
@@ -65,32 +66,13 @@ local COLOR = {
 
 -- ---------- Reading files ----------
 
-local function readFile(path)
-    local file = io.open(path, "r")
-    if not file then return nil end
-    local content = file:read("*a")
-    file:close()
-    return content
-end
-
 local function fileTime(path)
     if not wx.wxFileExists(path) then return nil end
     return wx.wxFileModificationTime(path):GetTicks()
 end
 
-local function lastMatch(text, pattern)
-    local found = nil
-    for value in text:gmatch(pattern) do found = value end
-    return found
-end
-
 local function shortDate(seconds)
     return os.date("%b %d, %I:%M %p", seconds)
-end
-
-local function reportTime(stamp)
-    local y, mo, d, h, mi, s = stamp:match("(%d+)-(%d+)-(%d+) (%d+):(%d+):(%d+)")
-    return os.time({year = y, month = mo, day = d, hour = h, min = mi, sec = s})
 end
 
 -- Every Logs folder named <Make>_<Serial>_<Lower|Upper>, grouped by piano, newest first
@@ -125,93 +107,9 @@ end
 
 -- ---------- Keys ----------
 
-local NOTES = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
-
-local function noteName(key)
-    return NOTES[(key + 20) % 12 + 1]
-end
-
-local function whiteKeys(half)
-    local keys = {}
-    local first, last = 1, 44
-    if half == "Upper" then first, last = 45, 88 end
-    for key = first, last do
-        if #noteName(key) == 1 then table.insert(keys, key) end
-    end
-    return keys
-end
-
--- Which sides of the key are cut away for its black keys
-local function shoulders(key)
-    if key == 1 then return false, true end
-    if key == 88 then return false, false end
-    local note = noteName(key)
-    local left = note == "B" or note == "E" or note == "D" or note == "G" or note == "A"
-    local right = note == "F" or note == "C" or note == "D" or note == "G" or note == "A"
-    return left, right
-end
-
 local function rotate(x, y, degrees, cx, cy)
     local c, s = math.cos(math.rad(degrees)), math.sin(math.rad(degrees))
     return (x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy
-end
-
--- Size and position of one key from its probed points.
--- Keep in sync with calculate_key_params() in KeytopParametricUpdate.py.
-local function measureKey(key, points)
-    local left, right, front = points[1], points[2], points[3]
-    if #left == 0 or #right == 0 then return nil end
-
-    if #front == 0 then
-        local leftX, rightX = math.huge, -math.huge
-        for _, p in ipairs(left) do leftX = math.min(leftX, p.x) end
-        for _, p in ipairs(right) do rightX = math.max(rightX, p.x) end
-        front = {{x = leftX, y = -1.2}, {x = rightX, y = -1.2}}
-    end
-
-    local cx, cy, count = 0, 0, 0
-    for _, side in ipairs({left, right, front}) do
-        for _, p in ipairs(side) do cx, cy, count = cx + p.x, cy + p.y, count + 1 end
-    end
-    cx, cy = cx / count, cy / count
-    local angle = ProbeScripts.OptimizeKeyAngle(left, right, front)
-
-    -- Outermost reading on the flat front of the key, and the first reading on the tail.
-    -- sign is -1 for the left wall and 1 for the right wall.
-    local function wall(side, sign)
-        local flat, anyFront, tail, tailY = nil, nil, nil, math.huge
-        for _, p in ipairs(side) do
-            local x, y = rotate(p.x, p.y, angle, cx, cy)
-            if p.y > BAND_SPLIT_Y then
-                if y < tailY then tail, tailY = x, y end
-            else
-                if not anyFront or x * sign > anyFront * sign then anyFront = x end
-                if y >= LIP_Y and (not flat or x * sign > flat * sign) then flat = x end
-            end
-        end
-        return flat or anyFront, tail
-    end
-    local leftFront, leftTail = wall(left, -1)
-    local rightFront, rightTail = wall(right, 1)
-    if not (leftFront and rightFront and leftTail and rightTail) then return nil end
-
-    local frontYs = {}
-    for _, p in ipairs(front) do
-        local _, y = rotate(p.x, p.y, angle, cx, cy)
-        table.insert(frontYs, y)
-    end
-    local frontY = ProbeScripts.Median(frontYs)
-    local x1 = rotate(leftFront, frontY, -angle, cx, cy)
-    local x2 = rotate(rightFront, frontY, -angle, cx, cy)
-
-    local hasLeft, hasRight = shoulders(key)
-    return {
-        x = (x1 + x2) / 2,
-        angle = -angle,
-        width = rightFront - leftFront,
-        leftStep = hasLeft and leftTail - leftFront or 0,
-        rightStep = hasRight and rightFront - rightTail or 0,
-    }
 end
 
 -- The finished keytop shape as a closed list of {x, y}
@@ -246,30 +144,58 @@ end
 
 -- ---------- Toolpaths ----------
 
-local function distanceToOutline(x, y, outline)
-    local best = math.huge
-    for i = 1, #outline - 1 do
-        local ax, ay, bx, by = outline[i][1], outline[i][2], outline[i + 1][1], outline[i + 1][2]
-        local dx, dy = bx - ax, by - ay
-        local along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)
-        along = math.max(0, math.min(1, along))
-        best = math.min(best, (ax + along * dx - x) ^ 2 + (ay + along * dy - y) ^ 2)
-    end
-    return math.sqrt(best)
+local function distanceToLine(x, y, ax, ay, bx, by)
+    local dx, dy = bx - ax, by - ay
+    local length = dx * dx + dy * dy
+    local along = length > 0 and ((x - ax) * dx + (y - ay) * dy) / length or 0
+    along = math.max(0, math.min(1, along))
+    return math.sqrt((ax + along * dx - x) ^ 2 + (ay + along * dy - y) ^ 2)
 end
 
--- How far the top finish pass strays from where this key's outline says it should run
-local function toolpathError(key, toolpath)
-    local worst = nil
+-- The top finish cuts of one key, without the straight plunges
+local function finishMoves(key, toolpath)
+    local moves = {}
     for _, operation in ipairs(toolpath.operations) do
         if operation.tool == CHECK_TOOL then
             for _, move in ipairs(operation.moves[key.position] or {}) do
                 local x, y = move[4], move[5]
                 local isPlunge = x == move[1] and y == move[2]
-                if not isPlunge and math.abs(x - key.size.x) < key.size.width / 2 + 0.17 and y < 4.7 then
-                    local off = math.abs(distanceToOutline(x, y, key.outline) - CHECK_TOOL_RADIUS)
-                    worst = math.max(worst or 0, off)
+                if not isPlunge and math.abs(x - key.size.x) < key.size.width / 2 + 0.17 then
+                    table.insert(moves, move)
                 end
+            end
+        end
+    end
+    return moves
+end
+
+-- How far the top finish pass strays from this key's outline: the deepest it cuts into the key, or
+-- the most it leaves on a side of the tail. The bites that clear the shoulder corners first stay clear of both.
+local function toolpathError(key, toolpath)
+    local moves = finishMoves(key, toolpath)
+    if #moves == 0 then return nil end
+
+    local worst = 0
+    for _, move in ipairs(moves) do
+        local nearest = math.huge
+        for i = 1, #key.outline - 1 do
+            local a, b = key.outline[i], key.outline[i + 1]
+            nearest = math.min(nearest, distanceToLine(move[4], move[5], a[1], a[2], b[1], b[2]))
+        end
+        worst = math.max(worst, CHECK_TOOL_RADIUS - nearest)
+    end
+
+    for i = 1, #key.outline - 1 do
+        local a, b = key.outline[i], key.outline[i + 1]
+        local isTailSide = math.min(a[2], b[2]) > FRONT_END_Y and math.abs(b[2] - a[2]) > WALL_LENGTH
+        if isTailSide then
+            for _, share in ipairs({0.25, 0.5, 0.75}) do
+                local x, y = a[1] + (b[1] - a[1]) * share, a[2] + (b[2] - a[2]) * share
+                local nearest = math.huge
+                for _, move in ipairs(moves) do
+                    nearest = math.min(nearest, distanceToLine(x, y, move[1], move[2], move[4], move[5]))
+                end
+                worst = math.max(worst, nearest - CHECK_TOOL_RADIUS)
             end
         end
     end
@@ -290,28 +216,6 @@ local function cachedToolpath(path, time)
     return cached.toolpath
 end
 
-local function readProbedPoints(path)
-    local points = {}
-    for line in io.lines(path) do
-        local key, direction, x, y = line:match("^[%d.]+,(%d+),(%d),([^,]+),([^,]+)")
-        if key then
-            key, direction = tonumber(key), tonumber(direction)
-            points[key] = points[key] or {{}, {}, {}, {}, {}, lines = ""}
-            table.insert(points[key][direction], {x = tonumber(x), y = tonumber(y)})
-            points[key].lines = points[key].lines .. line
-        end
-    end
-    return points
-end
-
-local sizeCache = {}        -- finding a key's angle is slow, so it is done once per set of probed points
-
-local function cachedSize(number, points)
-    local id = number .. points.lines
-    sizeCache[id] = sizeCache[id] or measureKey(number, points)
-    return sizeCache[id]
-end
-
 -- State of the toolpath file: none, old or ready. Probing and trimming both change the key data.
 local function toolpathState(half)
     if not half.tapTime then return "none" end
@@ -319,34 +223,15 @@ local function toolpathState(half)
     return "ready"
 end
 
--- Files made by Fusion don't say which shoulder length and corner they used; Fusion's log does
-local function readFusionLog(folder, name)
-    local log = readFile(LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt") or ""
-    return tonumber(lastMatch(log, "ShoulderLength = ([%d.]+) in")
-            or lastMatch(log, "ShoulderLength" .. name .. " = ([%d.]+) in")),
-        tonumber(lastMatch(log, "LipFillet = ([%d.]+) in"))
-end
-
 local function readHalf(piano, name)
     local folder = piano .. "_" .. name
     local base = LOGS .. folder .. "\\" .. folder
-    local half = {name = name, folder = folder, keys = {}, problems = {}, badKeys = {}, probedCount = 0}
-
-    local points = {}
-    if wx.wxFileExists(base .. ".csv") then
-        points = readProbedPoints(base .. ".csv")
-    end
+    local half = {name = name, folder = folder, problems = {}, badKeys = {}, probedCount = 0}
 
     -- Only the latest probing session in the report counts
-    local report = readFile(base .. "_Report.txt") or ""
-    local session = report:match(".*(===== ProbeKeys %a+ %- .*)$") or ""
-    local probedStamp = session:match("%[([%d%-: ]+)%] ===== ProbeKeys %a+ Half Completed")
-    half.probedTime = probedStamp and reportTime(probedStamp)
-    half.fixture = session:match("Fixture ID: (%d+)")
-    local trimStamp = lastMatch(session, "%[([%d%-: ]+)%] ===== Initial Trim Started")
-    half.trimTime = trimStamp and reportTime(trimStamp)
-    local shapedStamp = lastMatch(session, "%[([%d%-: ]+)%] ===== Final Shaping Started")
-    half.shapedTime = shapedStamp and reportTime(shapedStamp)
+    local session = KeyJob.readSession(folder)
+    half.probedTime, half.trimTime, half.shapedTime = session.probedTime, session.trimTime, session.shapedTime
+    half.fixture = session.text:match("Fixture ID: (%d+)")
 
     -- The check after the trim has its own report. One from before the latest trim doesn't count.
     local checkStamp = (readFile(base .. "_AfterTrim_Report.txt") or ""):match(
@@ -362,18 +247,15 @@ local function readHalf(piano, name)
     -- Draw the keys with the shoulder length and corner the toolpath was made with.
     -- Without a toolpath, use this half's own measured shoulder.
     local usedShoulder, cornerRadius
-    if half.toolpathState == "ready" then
-        usedShoulder, cornerRadius = half.toolpath.shoulder, half.toolpath.lipFillet
-        if not usedShoulder then usedShoulder, cornerRadius = readFusionLog(folder, name) end
-    end
+    if half.toolpathState == "ready" then usedShoulder, cornerRadius = KeyJob.usedShoulder(folder) end
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
     half.shoulderY = half.shoulder and DATUM_Y + half.shoulder
     half.keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv")
 
-    for position, number in ipairs(whiteKeys(name)) do
-        local key = {number = number, position = position, points = points[number],
-            x = FIRST_KEY_X + (position - 1) * KEY_SPACING}
-        key.size = key.points and cachedSize(number, key.points)
+    half.keys = KeyJob.readKeys(folder)
+    for position, key in ipairs(half.keys) do
+        key.position = position
+        key.x = FIRST_KEY_X + (position - 1) * KEY_SPACING
         if key.size then
             half.probedCount = half.probedCount + 1
             if half.shoulder then
@@ -384,10 +266,9 @@ local function readHalf(piano, name)
             key.error = toolpathError(key, half.toolpath)
             if key.error and key.error > CHECK_LIMIT then
                 key.bad = true
-                table.insert(half.badKeys, number)
+                table.insert(half.badKeys, key.number)
             end
         end
-        half.keys[position] = key
     end
 
     local validation = readFile(base .. "_ValidationReport.txt")
@@ -407,8 +288,8 @@ local function joinKeys(keys)
     return "keys " .. table.concat(keys, ", ", 1, 3) .. " and " .. (#keys - 3) .. " more"
 end
 
--- Both halves are probed before either toolpath is made, because they share one shoulder
--- length at middle C. Returns the step number, the half, and the instruction.
+-- Both halves are probed before either is shaped, because they share one shoulder length at
+-- middle C. Returns the step number, the half, and the instruction.
 local function nextStep(halves, trimFolder)
     for _, name in ipairs({"Lower", "Upper"}) do
         local half = halves[name]
@@ -424,19 +305,17 @@ local function nextStep(halves, trimFolder)
     end
     for _, name in ipairs({"Lower", "Upper"}) do
         local half = halves[name]
-        if half.toolpathState ~= "ready" and not half.shapedTime then
+        if not half.shapedTime then
+            if half.toolpathProblem then
+                return 4, name, "The " .. name .. " toolpath can't be made. Press Shape to see why."
+            end
             if not half.trimTime then
-                return 4, name, "No " .. name .. " trim recorded. Already trimmed? Make the toolpath. If not, probe again."
+                return 4, name, "No " .. name .. " trim recorded. Already trimmed? Shape it. If not, probe again."
             end
-            return 4, name, "Make the " .. name .. " toolpath."
-        end
-    end
-    for _, name in ipairs({"Lower", "Upper"}) do
-        if not halves[name].shapedTime then
-            if #halves[name].badKeys > 0 then
-                return 5, name, "Look at the red " .. name .. " keys before shaping."
+            if #half.badKeys > 0 then
+                return 4, name, "Look at the red " .. name .. " keys before shaping."
             end
-            return 5, name, "Glue the new keytops, then shape the " .. name .. " half."
+            return 4, name, "Glue the new keytops, then shape the " .. name .. " half."
         end
     end
     return nil, nil, "Both halves have been shaped. Press Probe to start the next piano."
@@ -471,103 +350,22 @@ local function stepStatus(half, trimFolder)
         status[3] = {text = "Optional: probes the keys again", color = COLOR.faint}
     end
 
-    local state = half.toolpathState
-    if state == "old" then
-        status[4] = {text = "Older than the key data. Make it again", color = COLOR.red}
-    elseif state == "ready" and #half.badKeys > 0 then
-        status[4] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red, done = true}
-    elseif state == "ready" then
-        status[4] = {text = "Made " .. shortDate(half.tapTime), color = COLOR.green, done = true}
-    else
-        status[4] = {text = "Not made yet", color = COLOR.faint}
-    end
-
     if half.shapedTime then
-        status[5] = {text = "Last started " .. shortDate(half.shapedTime), color = COLOR.green, done = true}
+        status[4] = {text = "Last started " .. shortDate(half.shapedTime), color = COLOR.green, done = true}
+    elseif half.toolpathProblem then
+        status[4] = {text = "The toolpath can't be made", color = COLOR.red}
+    elseif #half.badKeys > 0 then
+        status[4] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red}
+    elseif half.trimTime and half.toolpathState == "ready" then
+        status[4] = {text = "Toolpath ready", color = COLOR.green}
+    elseif half.trimTime then
+        status[4] = {text = "Working out the toolpath", color = COLOR.faint}
+    elseif half.probedTime then
+        status[4] = {text = "The toolpath is made after the trim", color = COLOR.faint}
     else
-        status[5] = {text = "Glue the new keytops on first", color = COLOR.faint}
+        status[4] = {text = "Probe the keys first", color = COLOR.faint}
     end
     return status
-end
-
-
--- ---------- Making the toolpath ----------
-
-local function say(parent, message, icon)
-    wx.wxMessageBox(message, "Make toolpath", wx.wxOK + icon, parent)
-end
-
--- Both halves share one shoulder length, taken near middle C, so they meet there.
--- Returns the length and a note for the operator.
-local function sharedShoulder(half)
-    local otherName = half.name == "Lower" and "Upper" or "Lower"
-    local mine = ProbeScripts.ReadShoulderInfo(half.folder)
-    local other = ProbeScripts.ReadShoulderInfo((half.folder:gsub("%a+$", otherName)))
-    if not other or not other.junction then
-        return mine.junction, "The " .. otherName .. " half isn't probed yet, so this uses the " ..
-            half.name .. " half's own shoulder. Probe both halves first if you can."
-    end
-    local note = "Shared with the " .. otherName .. " half."
-    if other.shaped then
-        note = "CAREFUL: the " .. otherName .. " half is already cut. If it was cut with a different " ..
-            "shoulder, the two halves won't line up at middle C."
-    end
-    return (mine.junction + other.junction) / 2, note
-end
-
--- Shows what it will use, then writes the half's shaping file. Nothing moves.
-local function makeToolpath(parent, half)
-    local missing = {}
-    for _, key in ipairs(half.keys) do
-        if not key.size then table.insert(missing, key.number) end
-    end
-    if #missing > 0 then
-        say(parent, "Probe the " .. half.name .. " half first. There is no complete probe data for " ..
-            joinKeys(missing) .. ".", wx.wxICON_WARNING)
-        return
-    end
-
-    local base = LOGS .. half.folder .. "\\" .. half.folder
-    local shoulder, shoulderNote = sharedShoulder(half)
-    local job = {half = half.name, keys = half.keys, shoulderLength = shoulder,
-        keyHeight = half.keyHeight,
-        lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
-        highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
-        edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
-        lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR)}
-
-    local problems = KeyToolpaths.problems(job)
-    if #problems > 0 then
-        say(parent, "No toolpath was made:\n\n" .. table.concat(problems, "\n") ..
-            "\n\nIf a measurement is wrong, probe the " .. half.name .. " half again.", wx.wxICON_ERROR)
-        return
-    end
-
-    problems = KeyToolpaths.finishProblems(job)
-    if #problems > 0 then
-        say(parent, "No toolpath was made:\n\n" .. table.concat(problems, "\n") ..
-            "\n\nChange the finish in Keytop Settings.", wx.wxICON_ERROR)
-        return
-    end
-
-    local warning = ""
-    if half.shapedTime then warning = "CAREFUL: this half has already been shaped once.\n\n" end
-    if not half.trimTime then
-        warning = warning .. "CAREFUL: no trim is recorded since these keys were probed. Continue only if " ..
-            "they were already trimmed then. Otherwise the key height below is too high.\n\n"
-    end
-    local answer = wx.wxMessageBox(string.format(
-        "%s%s\n\nKey height %.4f\"    Shoulder %.4f\"\n%s\n\nEdge chamfer %.4f\"    Front corners %.3f\"",
-        warning, half.folder, job.keyHeight, shoulder, shoulderNote, job.edgeChamfer, job.lipFillet),
-        "Make toolpath", wx.wxOK + wx.wxCANCEL, parent)
-    if answer ~= wx.wxOK then return end
-
-    local gcode = KeyToolpaths.build(job)
-    local file = assert(io.open(base .. ".tap", "w"))
-    file:write(gcode)
-    file:close()
-    mc.mcCntlSetLastError(inst, string.format("Toolpath made for %s: shoulder %.4f",
-        half.folder, shoulder))
 end
 
 
@@ -629,6 +427,7 @@ function KeyCutting.Panel(parent)
     local viewer = nil                      -- the 3D window, once it has been opened
     local buttons = {}                      -- tap areas of the last painted page
     local lastFileCheck, seenActivity, seenFiles = 0, 0, {}
+    local madeFrom, toolpathProblems = {}, {}   -- by half: the data the toolpath was last made from
     local trimFolder = nil                  -- the half that can be trimmed now
     local sx, sy = 1, 1
 
@@ -745,11 +544,36 @@ function KeyCutting.Panel(parent)
             if stamp ~= seenFiles[name] then
                 seenFiles[name] = stamp
                 halves[name] = readHalf(piano, name)
+                halves[name].toolpathProblem = toolpathProblems[halves[name].folder]
                 changed = true
                 if viewer and viewer.isOpen() then viewer.update(halves[name]) end
             end
         end
         return changed
+    end
+
+    -- Makes the toolpath of each trimmed half again when anything it depends on has changed. A half
+    -- that has been shaped keeps the file it was cut with. Returns true if one was made.
+    local function updateToolpaths()
+        local made = false
+        for name, half in pairs(halves) do
+            if half.probedTime and half.trimTime and not half.shapedTime then
+                local other = halves[name == "Lower" and "Upper" or "Lower"]
+                local source = string.format("%s %s %s %s %s", half.folder, half.csvTime, half.trimTime,
+                    other.csvTime, other.shapedTime)
+                for _, var in ipairs(TOOLPATH_SETTINGS) do
+                    source = source .. " " .. mc.mcCntlGetPoundVar(inst, var)
+                end
+                if source ~= madeFrom[name] then
+                    madeFrom[name] = source
+                    toolpathProblems[half.folder] = KeyJob.makeToolpath(half.folder)
+                    seenFiles[name] = nil
+                    made = true
+                end
+            end
+        end
+        if made then seenActivity = os.time() end       -- not something the machine did, so don't follow it
+        return made and loadChangedHalves()
     end
 
     local function choosePiano(name, half)
@@ -978,26 +802,28 @@ function KeyCutting.Panel(parent)
 
         local status = stepStatus(halves[halfName], trimFolder)
         for i, step in ipairs(STEPS) do
-            local y = 92 + (i - 1) * 53
+            local y = 92 + (i - 1) * 66
             local isNext = i == number and halfName == stepHalf and not running
-            box(dc, 4, y, 314, 49, COLOR.card, isNext and COLOR.blue or COLOR.border)
+            box(dc, 4, y, 314, 62, COLOR.card, isNext and COLOR.blue or COLOR.border)
             dc:SetPen(pen(status[i].done and COLOR.green or isNext and COLOR.blue or COLOR.gray))
             dc:SetBrush(brush(status[i].done and COLOR.green or isNext and COLOR.blue or COLOR.gray))
-            dc:DrawCircle(px(24), py(y + 24), px(12))
-            centered(dc, tostring(i), 11, y + 11, 26, 26, 14, "#FFFFFF", true)
-            text(dc, step.title, 46, y + 7, 15, COLOR.text, true)
-            text(dc, status[i].text, 46, y + 28, 11, status[i].color, false, 188)
+            dc:DrawCircle(px(24), py(y + 31), px(12))
+            centered(dc, tostring(i), 11, y + 18, 26, 26, 14, "#FFFFFF", true)
+            text(dc, step.title, 46, y + 14, 15, COLOR.text, true)
+            text(dc, status[i].text, 46, y + 35, 11, status[i].color, false, 188)
 
             local fill = running and COLOR.page or isNext and COLOR.blue or "#DDE3E9"
-            box(dc, 240, y + 6, 70, 37, fill, running and COLOR.border or COLOR.blue)
-            centered(dc, step.button, 240, y + 6, 70, 37, 14,
+            box(dc, 240, y + 8, 70, 46, fill, running and COLOR.border or COLOR.blue)
+            centered(dc, step.button, 240, y + 8, 70, 46, 14,
                 running and COLOR.gray or isNext and "#FFFFFF" or COLOR.text, true)
-            tapArea(240, y + 6, 70, 37, function()
+            tapArea(240, y + 8, 70, 46, function()
                 if running then return end
-                if step.macro then
-                    mc.mcCntlMdiExecute(inst, step.macro)
+                local problem = step.macro == "M211" and halves[halfName].toolpathProblem
+                if problem then
+                    wx.wxMessageBox("The " .. halfName .. " toolpath can't be made:\n\n" .. problem,
+                        "Shape keytops", wx.wxOK + wx.wxICON_ERROR, page)
                 else
-                    makeToolpath(page, halves[halfName])
+                    mc.mcCntlMdiExecute(inst, step.macro)
                 end
             end)
         end
@@ -1108,6 +934,7 @@ function KeyCutting.Panel(parent)
         if os.time() - lastFileCheck >= FILE_CHECK_SECONDS then
             lastFileCheck = os.time()
             filesChanged = checkFiles()
+            if mc.mcCntlGetState(inst) == 0 then filesChanged = updateToolpaths() or filesChanged end
         end
         local machineChanged = checkMachine()
         if filesChanged or machineChanged then redraw() end
