@@ -3450,14 +3450,9 @@ function ProbeScripts.FindShoulderSibling(make, serial, mySection)
     return ProbeScripts.ReadShoulderInfo(string.format("%s_%s_%s", make, serial, otherSection))
 end
 
--- Registers G55 X/Y/Z and the G68 rotation from the two alignment bores
--- only -- no fixture ID holes, no key probing. For bringing up a brand new
--- fixture blank: run this first to get a reliable, repeatable origin, then
--- cut the ID holes and any other registration features relative to it
--- before ever running ProbeKeys on it.
-function ProbeScripts.RegisterFixtureBores(inst)
-    if not ProbeScripts.CheckProbeDeployed(inst) then return end
-
+-- Finds the fixture from its two bores and its ID holes with T1, and sets G55 and G68 from them.
+-- Returns what was measured, or false when a move was stopped or the operator stopped at a check.
+local function LocateFixture(inst, operation, context)
     mc.mcCntlGcodeExecuteWait(inst, "G55")
     mc.mcCntlGcodeExecuteWait(inst, "G69")
 
@@ -3590,14 +3585,14 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local currentXWork = mc.mcAxisGetPos(inst, mc.X_AXIS)
     mc.mcAxisSetPos(inst, mc.X_AXIS, currentXWork - halfSeparationError)
 
-    if not ProbeScripts.CheckBoreRegistration(inst, "Fixture Registration", rightBoreCenterX, rightSurfaceZ, nil, nil) then
+    if not ProbeScripts.CheckBoreRegistration(inst, context, rightBoreCenterX, rightSurfaceZ, nil, nil) then
         return false
     end
 
     local originMachineX = mc.mcAxisGetMachinePos(inst, mc.X_AXIS) - mc.mcAxisGetPos(inst, mc.X_AXIS)
     local originMachineY = mc.mcAxisGetMachinePos(inst, mc.Y_AXIS) - mc.mcAxisGetPos(inst, mc.Y_AXIS)
     local originMachineZ = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS) - mc.mcAxisGetPos(inst, mc.Z_AXIS)
-    ProbeScripts.LogFixtureOrigin(inst, "RegisterFixtureBores", fixtureID, originMachineX, originMachineY, originMachineZ)
+    ProbeScripts.LogFixtureOrigin(inst, operation, fixtureID, originMachineX, originMachineY, originMachineZ)
 
     mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", angleDegrees))
 
@@ -3606,7 +3601,40 @@ function ProbeScripts.RegisterFixtureBores(inst)
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
     if not ProbeScripts.ProtectedMove(inst, "work", 0, 0, nil, 300) then return false end
 
-    mc.mcCntlSetLastError(inst, string.format("Fixture bores registered -- G55/G68 set, angle %.4f deg", angleDegrees))
+    return {
+        leftBoreCenterX = leftBoreCenterX,
+        leftBoreCenterY = leftBoreCenterY,
+        leftBoreDiameterX = leftBoreDiameterX,
+        leftBoreDiameterY = leftBoreDiameterY,
+        leftSurfaceZ = leftSurfaceZ,
+        rightBoreCenterX = rightBoreCenterX,
+        rightBoreCenterY = rightBoreCenterY,
+        rightBoreDiameterX = rightBoreDiameterX,
+        rightBoreDiameterY = rightBoreDiameterY,
+        rightSurfaceZ = rightSurfaceZ,
+        separationError = separationError,
+        halfSeparationError = halfSeparationError,
+        halfZError = halfZError,
+        angleDegrees = angleDegrees,
+        originMachineX = originMachineX,
+        originMachineY = originMachineY,
+        originMachineZ = originMachineZ,
+        fixtureID = fixtureID,
+    }
+end
+
+-- Registers G55 X/Y/Z and the G68 rotation from the two alignment bores
+-- only -- no fixture ID holes, no key probing. For bringing up a brand new
+-- fixture blank: run this first to get a reliable, repeatable origin, then
+-- cut the ID holes and any other registration features relative to it
+-- before ever running ProbeKeys on it.
+function ProbeScripts.RegisterFixtureBores(inst)
+    if not ProbeScripts.CheckProbeDeployed(inst) then return end
+
+    local fixture = LocateFixture(inst, "RegisterFixtureBores", "Fixture Registration")
+    if not fixture then return false end
+
+    mc.mcCntlSetLastError(inst, string.format("Fixture bores registered -- G55/G68 set, angle %.4f deg", fixture.angleDegrees))
 
     -- Persistent record of this registration -- bore roundness (diameter) is
     -- a reaming/tooling quality check as much as an alignment one, so it's
@@ -3616,25 +3644,25 @@ function ProbeScripts.RegisterFixtureBores(inst)
     local reportFile = io.open(reportPath, "w")
     if reportFile then
         reportFile:write(string.format("[%s] ===== RegisterFixtureBores =====\n", os.date("%Y-%m-%d %H:%M:%S")))
-        if fixtureID then
-            reportFile:write(string.format("Fixture ID: %d\n", fixtureID))
+        if fixture.fixtureID then
+            reportFile:write(string.format("Fixture ID: %d\n", fixture.fixtureID))
         end
         reportFile:write(string.format("Left bore:  X%.4f Y%.4f  diameter X%.4f Y%.4f  surfaceZ=%.4f\n",
-            leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, leftSurfaceZ))
+            fixture.leftBoreCenterX, fixture.leftBoreCenterY, fixture.leftBoreDiameterX, fixture.leftBoreDiameterY, fixture.leftSurfaceZ))
         reportFile:write(string.format("Right bore: X%.4f Y%.4f  diameter X%.4f Y%.4f  surfaceZ=%.4f\n",
-            rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ))
+            fixture.rightBoreCenterX, fixture.rightBoreCenterY, fixture.rightBoreDiameterX, fixture.rightBoreDiameterY, fixture.rightSurfaceZ))
         reportFile:write(string.format("Bore separation: %.4f\" (nominal %.1f\", error %+.4f\") -- X origin split by %+.4f\"\n",
-            rightBoreCenterX, BORE_SEPARATION, separationError, -halfSeparationError))
-        reportFile:write(string.format("Z origin split by %+.4f\" (midpoint between bores)\n", -halfZError))
-        reportFile:write(string.format("G68 rotation applied: %.4f degrees\n", angleDegrees))
+            fixture.rightBoreCenterX, 46.0, fixture.separationError, -fixture.halfSeparationError))
+        reportFile:write(string.format("Z origin split by %+.4f\" (midpoint between bores)\n", -fixture.halfZError))
+        reportFile:write(string.format("G68 rotation applied: %.4f degrees\n", fixture.angleDegrees))
         reportFile:write(string.format("Origin in machine coords: X%.4f Y%.4f Z%.4f\n",
-            originMachineX, originMachineY, originMachineZ))
+            fixture.originMachineX, fixture.originMachineY, fixture.originMachineZ))
         reportFile:close()
         mc.mcCntlSetLastError(inst, "Fixture registration logged to " .. reportPath)
     end
 
-    local idNote = fixtureID
-        and string.format("G55 is now set from the bores for fixture ID %d.", fixtureID)
+    local idNote = fixture.fixtureID
+        and string.format("G55 is now set from the bores for fixture ID %d.", fixture.fixtureID)
         or ("G55 is now set from the bores. The fixture has no ID yet -- cut the " ..
             "ID holes and any other registration features now, before running " ..
             "ProbeKeys on it for the first time.")
@@ -3648,13 +3676,13 @@ function ProbeScripts.RegisterFixtureBores(inst)
         "X origin split by %+.4f\" to center the separation error\n\n" ..
         "%s\n\n" ..
         "Full results logged to:\n%s",
-        fixtureID and string.format(" -- fixture ID %d", fixtureID) or "",
-        leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, leftSurfaceZ,
-        rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ,
-        rightBoreCenterX, BORE_SEPARATION, separationError,
-        angleDegrees,
-        -halfZError,
-        -halfSeparationError,
+        fixture.fixtureID and string.format(" -- fixture ID %d", fixture.fixtureID) or "",
+        fixture.leftBoreCenterX, fixture.leftBoreCenterY, fixture.leftBoreDiameterX, fixture.leftBoreDiameterY, fixture.leftSurfaceZ,
+        fixture.rightBoreCenterX, fixture.rightBoreCenterY, fixture.rightBoreDiameterX, fixture.rightBoreDiameterY, fixture.rightSurfaceZ,
+        fixture.rightBoreCenterX, 46.0, fixture.separationError,
+        fixture.angleDegrees,
+        -fixture.halfZError,
+        -fixture.halfSeparationError,
         idNote,
         reportPath),
         "Fixture Registered", wx.wxOK + wx.wxICON_INFORMATION)
@@ -3664,8 +3692,10 @@ end
 
 
 -- ========== TRIM SETUP ==========
--- ProbeKeys saves what the trim needs to know. ScreenLoad.lua deletes this file when the
--- front vacuum turns off, because the keys may have been moved.
+-- Which half was probed last, and where its fixture is. ScreenLoad.lua deletes this file when the
+-- front vacuum turns off or Mach4 restarts, because the fixture and keys may have moved. The trim
+-- then finds the fixture again. The key heights stay in the half's own files.
+local PROBE_AGAIN = "Operator will fix the keys and probe again"  -- in a half's report when NO was chosen
 local TRIM_SETUP_FILE = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt"
 
 -- G55 X, Y and Z as stored in the fixture table
@@ -3949,6 +3979,7 @@ local function ReadProbeRun(filePrefix)
     run.section, run.make, run.serial = report:match("===== ProbeKeys (%a+) %- (.-) S/N (.-) =====")
     run.finished = report:match("%[(%d+%-%d+%-%d+ %d+:%d+):%d+%] ===== ProbeKeys %a+ Half Completed")
     if not run.finished then return nil end
+    run.fixtureID = tonumber(report:match("Fixture ID: ([%d.]+)"))  -- nil when none was detected
 
     local keyByNumber = {}
     for number, top in report:gmatch("Key (%d+) top: Z=(%-?[%d.]+)") do
@@ -5000,21 +5031,16 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     -- No Fusion trigger here: shaping files are built from the Generate
     -- Shaping Files screen, where both halves can share one shoulder/style.
 
-    local readyToTrim = true
-
     if #check.problems > 0 and not afterTrim then
         local result = wx.wxMessageBox(
             check.text .. "\n\nYES = The keys are fine, allow trimming\nNO = Fix the keys, then run Probe again",
             "Probe Report", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
-        readyToTrim = result == wx.wxYES
-        writeReport(readyToTrim and "Operator accepted the probe report" or "Operator will fix the keys and probe again")
+        writeReport(result == wx.wxYES and "Operator accepted the probe report" or PROBE_AGAIN)
     elseif #check.problems > 0 or #check.leftOut > 0 then
         wx.wxMessageBox(check.text, "Probe Report", wx.wxOK + wx.wxICON_INFORMATION)
     end
 
-    if readyToTrim then
-        SaveTrimSetup(inst, pianoName, angleDegrees)
-    end
+    SaveTrimSetup(inst, pianoName, angleDegrees)
 
     -- ========== WHAT THE TRIM CHANGED ==========
 
@@ -5166,6 +5192,50 @@ local function ReprobeTops(inst, setup, csvPath)
     file:close()
 end
 
+-- The half that was probed last in a fixture, or nil
+local function FindProbedHalf(fixtureID)
+    local handle = io.popen('dir "' .. SHOULDER_LOGS_DIR .. '" /b /ad 2>nul')
+    local folders = handle:read("*a")
+    handle:close()
+
+    local newest, newestTime = nil, ""
+    for folder in folders:gmatch("[^\r\n]+") do
+        local run = ReadProbeRun(string.format("%s\\%s\\%s", SHOULDER_LOGS_DIR, folder, folder))
+        if run and run.fixtureID == fixtureID and run.finished > newestTime then
+            newest, newestTime = folder, run.finished
+        end
+    end
+    return newest
+end
+
+-- Finds the fixture again after the front vacuum was off, so the saved key heights can be used.
+-- Returns the new trim setup, or nil when the operator stops or no keys were probed in this fixture.
+local function LocateForTrim(inst)
+    local result = wx.wxMessageBox(
+        "KEYS MAY HAVE SHIFTED\n\nSince the last probe, the front vacuum was turned off, Mach4 was closed, or G55 was set again.\n\n" ..
+        "The key heights are still saved. Continue only if the same keys are in the fixture and are fully seated.\n\n" ..
+        "The touch probe will find the fixture again from its two bores and its ID. Continue?",
+        "Check the Keys", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
+    if result ~= wx.wxYES then return nil end
+
+    if mc.mcToolGetCurrent(inst) ~= 1 then
+        mc.mcCntlGcodeExecuteWait(inst, "T1")
+        ProbeScripts.M6_ToolChange(inst)
+    end
+    local fixture = ProbeScripts.RunProbing(inst, LocateFixture, "InitialKeytopTrim", "Trim Old Keytops")
+    if not fixture then return nil end
+    mc.mcCntlGcodeExecuteWait(inst, "G69")
+
+    local folder = fixture.fixtureID and FindProbedHalf(fixture.fixtureID)
+    if not folder then
+        wx.wxMessageBox(string.format("Run Probe Keys first.\n\nNo finished probe was found for this fixture (ID %s).",
+            fixture.fixtureID or "not detected"), "Probe Keys Required", wx.wxOK + wx.wxICON_WARNING)
+        return nil
+    end
+    SaveTrimSetup(inst, folder, fixture.angleDegrees)
+    return ReadTrimSetup(inst)
+end
+
 function ProbeScripts.InitialKeytopTrim(inst)
     ProbeScripts.StopIfNotHomed(inst)
 
@@ -5191,13 +5261,6 @@ function ProbeScripts.InitialKeytopTrim(inst)
         return
     end
 
-    local setup = ReadTrimSetup(inst)
-    if not setup then
-        wx.wxMessageBox("Run Probe Keys first.\n\nThere are no key heights for this setup. They are cleared when the front vacuum turns off, Mach4 is closed, or G55 is set again.",
-            "Probe Keys Required", wx.wxOK + wx.wxICON_WARNING)
-        return
-    end
-
     -- Check dust collection automation is enabled (OUTPUT50 = dustAuto, OUTPUT52 = bootAuto)
     local dustAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT50)
     local dustAutoState = mc.mcSignalGetState(dustAutoHandle)
@@ -5219,13 +5282,22 @@ function ProbeScripts.InitialKeytopTrim(inst)
         end
     end
 
+    local setup = ReadTrimSetup(inst) or LocateForTrim(inst)
+    if not setup then return end
+
     -- What was probed, and what earlier trims of these keys have already cut
     local base = string.format("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\%s\\%s", setup.piano, setup.piano)
     local csvPath = base .. ".csv"
     local reportFile = assert(io.open(base .. "_Report.txt", "r"))
     local report = reportFile:read("*a")
     reportFile:close()
+    if report:find(PROBE_AGAIN, 1, true) then
+        wx.wxMessageBox("Run Probe Keys again.\n\nNO was chosen on the last probe report for " .. setup.piano .. ", so its keys still need to be fixed and probed.",
+            "Probe Keys Required", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
     local alreadyTrimmed = report:find("Initial Trim Started", 1, true) ~= nil
+    local probedAt = report:match("%[(%d+%-%d+%-%d+ %d+:%d+):%d+%] ===== ProbeKeys %a+ Half Completed")
 
     -- The first section of a piano to be trimmed sets the front line for both
     local lastFrontY = RecordedFrontY(setup.piano)
@@ -5248,8 +5320,8 @@ function ProbeScripts.InitialKeytopTrim(inst)
 
     local fields = {
         {type = "instructions",
-         text = string.format("%s\n\nTops: measured from %.4f, the 75th percentile height.\nHighest key %.4f, lowest key %.4f.\n\n%s",
-             alreadyTrimmed and "These keys have already been trimmed." or "These keys have not been trimmed yet.",
+         text = string.format("Keys: %s\nProbed: %s\n%s\n\nTops: measured from %.4f, the 75th percentile height.\nHighest key %.4f, lowest key %.4f.\n\n%s",
+             setup.piano, probedAt, alreadyTrimmed and "These keys have already been trimmed." or "These keys have not been trimmed yet.",
              baseHeight, highestZ, lowestZ, frontText)},
         {type = "number", key = "topRemoval", label = "Remove from tops (inches)",
          default = alreadyTrimmed and 0.010 or mc.mcCntlGetPoundVar(inst, 544), persist = false, min = 0, max = 0.25,

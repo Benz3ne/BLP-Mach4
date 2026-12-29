@@ -625,7 +625,7 @@ Probes a tool holder to measure and save pocket position.
 **Output:**
 - CSV file with all probe data
 - Report file with calibration info and fixture ID
-- `Temp\TrimSetup.txt` for the trim. ScreenLoad.lua deletes it when the front vacuum turns off, or when the screen loads with the vacuum off
+- `Temp\TrimSetup.txt` for the trim: which half was probed, and where its fixture is. ScreenLoad.lua deletes it when the front vacuum turns off, or when the screen loads with the vacuum off. The key heights stay in the logs, and the trim finds the fixture again
 
 **Changing the limits later:** `ProbeScripts.RemakeReport(folder)` writes the `_ValidationReport.txt` again from the saved data. The Key Cutting page calls it when one of `ProbeScripts.REPORT_SETTINGS` changes. The probe positions and depths (PV 569-572) and Extra Side Probes (PV 552) need a new probe run.
 
@@ -635,7 +635,7 @@ Probes a tool holder to measure and save pocket position.
 
 ### ProbeScripts.InitialKeytopTrim()
 
-**Trims the old keytops using the ProbeKeys results (M210).** Only probes when "Re-probe tops first" is ticked.
+**Trims the old keytops using the ProbeKeys results (M210).** Only probes keys when "Re-probe tops first" is ticked.
 
 **Dialog Options:**
 - Remove from tops: measured from the 75th percentile of the probed tops (`ProbeScripts.TopHeightForTrim`)
@@ -645,7 +645,9 @@ Probes a tool holder to measure and save pocket position.
 - Both sections of a piano share one front line. Once the other section's fronts are trimmed (`ProbeScripts.LockedFrontY`), the line is locked and the extra amount can't be entered
 
 **Process:**
-1. Reads the ProbeKeys results. Stops if there are none, or if G55 X/Y has changed since
+1. Reads the ProbeKeys results. If the front vacuum was turned off, Mach4 was closed or G55 X/Y has changed since, it warns that the keys may have shifted.
+   On YES it probes the two bores and the fixture ID again (`LocateFixture`, shared with M218) and uses the last finished probe of that fixture.
+   Stops when that fixture has no finished probe, or when NO was chosen on its probe report
 2. Sets G55 Z at the 75th percentile height minus the removal, and restores the G68 rotation
 3. Combines the trim G-code files and queues them for the PLC to load and start when idle
    It refuses a cut more than 0.25" below the highest key

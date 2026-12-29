@@ -95,7 +95,7 @@ end,
 end,
 
 [mc.OSIG_OUTPUT6] = function(state)
-    -- Front vacuum off: the keys can move, so they must be probed again before a trim
+    -- Front vacuum off: the fixture can move, so the trim must find it again from its bores
     if state == 0 then ClearTrimSetup() end
 end,
 
@@ -3449,13 +3449,13 @@ function CleanupTemp()
 end
 CleanupTemp()
 
--- Key heights saved for the trim by ProbeScripts.ProbeKeys
+-- Where the fixture is, saved for the trim by ProbeScripts.ProbeKeys. The key heights stay in the logs.
 function ClearTrimSetup()
     os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt")
 end
 
--- The front vacuum is off when Mach4 starts, so old heights are cleared. When only the screen is
--- loaded again, the vacuum is still holding the keys and the heights stay good.
+-- The front vacuum is off when Mach4 starts, so the saved position is cleared. When only the screen
+-- is loaded again, the vacuum is still holding the fixture and the position stays good.
 if mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)) == 0 then
     ClearTrimSetup()
 end
