@@ -3151,20 +3151,11 @@ local function medianOf(values)
     return (s[mid] + s[mid + 1]) / 2
 end
 
-local FRONT_FILE_Y = -1.1893  -- where Initial Trim Front.tap cuts: tool center Y-1.4393 plus its 0.25 radius
-
--- The front that shoulder lengths are measured from. The shaping cuts were set up for fronts
--- trimmed at FRONT_FILE_Y, so moving Front Trim Y in Keytop Settings must not move the shoulder cut.
-local function shoulderFrontY(frontYs)
-    local frontTrimY = mc.mcCntlGetPoundVar(mc.mcGetInstance(), 568)
-    return medianOf(frontYs) - (frontTrimY - FRONT_FILE_Y)
-end
-
 -- backYs: -Y shoulder readings; frontYs: +Y front edge readings.
 -- Returns shoulderLength (or nil), {n, dropped, method, cleanSpread}
 function ProbeScripts.CalcShoulderLength(backYs, frontYs)
     if #backYs == 0 or #frontYs == 0 then return nil end
-    local frontMed = shoulderFrontY(frontYs)
+    local frontMed = medianOf(frontYs)
     local sorted = {}
     for _, v in ipairs(backYs) do sorted[#sorted + 1] = v end
     table.sort(sorted)
@@ -3273,7 +3264,7 @@ function ProbeScripts.JunctionShoulderFromCSV(csvPath)
     f:close()
     if #fronts == 0 or #backs == 0 then return nil end
 
-    local frontMed = shoulderFrontY(fronts)
+    local frontMed = medianOf(fronts)
     local vw, total = {}, 0
     for _, b in ipairs(backs) do
         local d = whiteKeysFromBoundary(b.key)
@@ -3675,6 +3666,7 @@ end
 -- Keys are probed once, before the trim. The trim only changes the tops and fronts, and it
 -- cuts both to known positions, so those rows of the CSV are moved to the cut surfaces.
 -- Make, Final Keytop Shaping and Fusion then read the trimmed keys from the same file.
+local FRONT_FILE_Y = -1.1893  -- where Initial Trim Front.tap cuts: tool center Y-1.4393 plus its 0.25 radius
 local FRONT_TRIM_MIN, FRONT_TRIM_MAX = -1.24, -1.14
 
 -- Moves the front trim file from the line it was made for to the one in Keytop Settings
