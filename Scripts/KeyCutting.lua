@@ -8,6 +8,7 @@
 -- Probe, Trim, Check, Shape and Set G55 run macros (M208, M210, M219, M211, M218).
 -- The toolpath is made here (KeyJob.lua) as soon as a half is trimmed, and again whenever its
 -- data or the Keytop Settings change. M211 makes it once more right before it cuts.
+-- Before the trim, a preview shows what the usual trim would lead to. It is never cut.
 -- View toolpath in 3D opens ToolpathView.lua in its own window.
 
 local KeyCutting = {}
@@ -56,7 +57,7 @@ local STEPS = {
 }
 
 -- Pound variables the toolpath depends on, set in the Keytop Settings window (ScreenLoad.lua)
-local TOOLPATH_SETTINGS = {542, 543, 566, 567, 568}
+local TOOLPATH_SETTINGS = {542, 543, 544, 566, 567, 568}
 
 local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
@@ -247,16 +248,22 @@ local function readHalf(piano, name)
     half.csvTime = fileTime(base .. ".csv")
     half.tapTime = fileTime(base .. ".tap")
     half.toolpathState = toolpathState(half)
-    half.toolpath = half.tapTime and cachedToolpath(base .. ".tap", half.tapTime)
+    -- Between probing and trimming there is only a preview
+    half.isPreview = half.probedTime and not half.trimTime and not half.shapedTime and half.toolpathState ~= "ready"
+    local tapPath = base .. (half.isPreview and KeyJob.PREVIEW or "") .. ".tap"
+    local tapTime = fileTime(tapPath)
+    half.toolpath = tapTime and cachedToolpath(tapPath, tapTime)
 
     -- Draw the keys with the shoulder length and corner the toolpath was made with.
     -- Without a toolpath, use this half's own measured shoulder.
     local usedShoulder, cornerRadius, frontTrimY
-    if half.toolpathState == "ready" then usedShoulder, cornerRadius, frontTrimY = KeyJob.usedShoulder(folder) end
+    if half.isPreview or half.toolpathState == "ready" then
+        usedShoulder, cornerRadius, frontTrimY = KeyJob.usedShoulder(folder, half.isPreview)
+    end
     half.frontShift = (frontTrimY or KeyJob.frontTrimY(session)) - KeyJob.FRONT_TRIM_Y
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
     half.shoulderY = half.shoulder and DATUM_Y + half.frontShift + half.shoulder
-    half.keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv")
+    half.keyHeight = KeyJob.keyHeight(folder, half.isPreview)
 
     half.keys = KeyJob.readKeys(folder)
     for position, key in ipairs(half.keys) do
@@ -279,8 +286,10 @@ local function readHalf(piano, name)
 
     local validation = readFile(base .. "_ValidationReport.txt")
     if validation then half.fullReport = base .. "_ValidationReport.txt" end
-    for problem in (validation or ""):gmatch("!!%s*([^\r\n]+)") do
-        table.insert(half.problems, (problem:gsub("%s+", " ")))
+    for line in (validation or ""):gmatch("[^\r\n]+") do
+        -- Reports from before 2026-12-30 mark a warning with !! instead of a dash
+        local problem = line:match("^%s*%- (.+)") or line:match("^%s*!!%s*(.+)")
+        if problem then table.insert(half.problems, (problem:gsub("%s+", " "))) end
     end
     return half
 end
@@ -312,7 +321,7 @@ local function nextStep(halves, trimFolder)
     for _, name in ipairs({"Lower", "Upper"}) do
         local half = halves[name]
         if not half.shapedTime then
-            if half.toolpathProblem then
+            if half.toolpathProblem and not half.isPreview then
                 return 4, name, "The " .. name .. " toolpath can't be made. Press Shape to see why."
             end
             if not half.trimTime then
@@ -358,7 +367,7 @@ local function stepStatus(half, trimFolder)
 
     if half.shapedTime then
         status[4] = {text = "Last started " .. shortDate(half.shapedTime), color = COLOR.green, done = true}
-    elseif half.toolpathProblem then
+    elseif half.toolpathProblem and not half.isPreview then
         status[4] = {text = "The toolpath can't be made", color = COLOR.red}
     elseif #half.badKeys > 0 then
         status[4] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red}
@@ -367,7 +376,7 @@ local function stepStatus(half, trimFolder)
     elseif half.trimTime then
         status[4] = {text = "Working out the toolpath", color = COLOR.faint}
     elseif half.probedTime then
-        status[4] = {text = "The toolpath is made after the trim", color = COLOR.faint}
+        status[4] = {text = "Preview only. Remade after the trim", color = COLOR.faint}
     else
         status[4] = {text = "Probe the keys first", color = COLOR.faint}
     end
@@ -509,9 +518,9 @@ function KeyCutting.Panel(parent)
     local function fileStamp(name)
         local folder = piano .. "_" .. name
         local base = LOGS .. folder .. "\\" .. folder
-        return string.format("%s %s %s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
+        return string.format("%s %s %s %s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
             fileTime(base .. "_ValidationReport.txt"), fileTime(base .. "_AfterTrim_Report.txt"),
-            fileTime(base .. ".tap"))
+            fileTime(base .. ".tap"), fileTime(base .. KeyJob.PREVIEW .. ".tap"))
     end
 
     -- Reads each half whose files changed. Returns true if one did.
@@ -530,12 +539,13 @@ function KeyCutting.Panel(parent)
         return changed
     end
 
-    -- Makes the toolpath of each trimmed half again when anything it depends on has changed. A half
-    -- that has been shaped keeps the file it was cut with. Returns true if one was made.
+    -- Makes the toolpath of each trimmed half, or the preview of one that isn't trimmed yet, again when
+    -- anything it depends on has changed. A half that has been shaped keeps the file it was cut with.
+    -- Returns true if one was made.
     local function updateToolpaths()
         local made = false
         for name, half in pairs(halves) do
-            if half.probedTime and half.trimTime and not half.shapedTime then
+            if half.isPreview or (half.probedTime and half.trimTime and not half.shapedTime) then
                 local other = halves[name == "Lower" and "Upper" or "Lower"]
                 local source = string.format("%s %s %s %s %s", half.folder, half.csvTime, half.trimTime,
                     other.csvTime, other.shapedTime)
@@ -544,7 +554,7 @@ function KeyCutting.Panel(parent)
                 end
                 if source ~= madeFrom[name] then
                     madeFrom[name] = source
-                    toolpathProblems[half.folder] = KeyJob.makeToolpath(half.folder)
+                    toolpathProblems[half.folder] = KeyJob.makeToolpath(half.folder, half.isPreview)
                     seenFiles[name] = nil
                     made = true
                 end
@@ -756,12 +766,22 @@ function KeyCutting.Panel(parent)
 
     local function drawViewButton(dc)
         local area = VIEW_BUTTON
-        local ready3D = halves[halfName].toolpath ~= nil
+        local half = halves[halfName]
+        local ready3D = half.toolpath or half.toolpathProblem
         local fill = buttonFill(area.x, area.y, area.w, area.h, ready3D and COLOR.button or COLOR.page)
         box(dc, area.x, area.y, area.w, area.h, fill, ready3D and COLOR.blue or COLOR.border)
-        centered(dc, "View toolpath in 3D", area.x, area.y, area.w, area.h, 17,
+        centered(dc, half.isPreview and "Preview toolpath in 3D" or "View toolpath in 3D", area.x, area.y, area.w, area.h, 17,
             ready3D and COLOR.text or COLOR.gray, true)
-        if ready3D then tapArea(area.x, area.y, area.w, area.h, openViewer) end
+        if ready3D then
+            tapArea(area.x, area.y, area.w, area.h, function()
+                if half.toolpathProblem then
+                    wx.wxMessageBox("The " .. halfName .. " toolpath can't be made:\n\n" .. half.toolpathProblem,
+                        "View toolpath in 3D", wx.wxOK + wx.wxICON_ERROR, page)
+                else
+                    openViewer()
+                end
+            end)
+        end
     end
 
     local function drawSteps(dc)
@@ -792,7 +812,8 @@ function KeyCutting.Panel(parent)
                 running and COLOR.gray or isNext and "#FFFFFF" or COLOR.text, true)
             tapArea(240, y + 12, 70, 54, function()
                 if running then return end
-                local problem = step.macro == "M211" and halves[halfName].toolpathProblem
+                local half = halves[halfName]
+                local problem = step.macro == "M211" and not half.isPreview and half.toolpathProblem
                 if problem then
                     wx.wxMessageBox("The " .. halfName .. " toolpath can't be made:\n\n" .. problem,
                         "Shape keytops", wx.wxOK + wx.wxICON_ERROR, page)
