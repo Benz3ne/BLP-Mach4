@@ -498,9 +498,14 @@ local function chamfer(program, job)
     program.finish(cut)
 end
 
--- Both front depths: part way down first, then the bottom
+-- The front depths: part way down first, then the bottom. On tall keys the rest is deeper
+-- than the first cut, so it is cut in two equal steps to stay gentle on the glued fronts.
 local function frontDepths(job, cut)
-    return {job.keyHeight + PLASTIC - cut.firstDepth, cut.bottomZ}
+    local first = job.keyHeight + PLASTIC - cut.firstDepth
+    if first - cut.bottomZ > cut.firstDepth then
+        return {first, (first + cut.bottomZ) / 2, cut.bottomZ}
+    end
+    return {first, cut.bottomZ}
 end
 
 -- Removes the front plastic between keys, working back in thin cuts from left to right,
