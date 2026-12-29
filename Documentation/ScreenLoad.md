@@ -514,6 +514,7 @@ UIStates = {
 **Sections:**
 - Fixture (left bore): PV 540-541
 - Trim (usual removal depth): PV 544
+- Key placement limits for Pre-probe: PV 546-549
 - Key height limits for Make: PV 542-543
 - Finish presets for Make: PV 560-565
 

@@ -3170,6 +3170,19 @@ KEYTOP_SETTINGS = {
         }
     },
     {
+        title = "Pre-probe: Key Placement Limits",
+        settings = {
+            {var = 546, label = "Height Difference", unit = "in", default = 0.025,
+             tooltip = "Pre-probe warns about keys this much higher or lower than the median key."},
+            {var = 547, label = "Front Position", unit = "in", default = 0.020,
+             tooltip = "Pre-probe warns about keys this much further forward or back than the median key."},
+            {var = 548, label = "Turned", unit = "deg", default = 1.0,
+             tooltip = "Pre-probe warns when a key's front is turned left or right by more than this."},
+            {var = 549, label = "Tilted", unit = "deg", default = 1.0,
+             tooltip = "Pre-probe warns when one end of a key sits higher than the other by more than this angle."}
+        }
+    },
+    {
         title = "Make Toolpath: Key Height Limits",
         settings = {
             {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,

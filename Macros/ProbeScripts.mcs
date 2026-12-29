@@ -4913,9 +4913,79 @@ local function ReadPreProbe(inst)
 end
 
 
--- First step of a keytop job: aligns G55/G68 to the bores and measures the sample
--- key heights that InitialKeytopTrim cuts from. ScreenLoad.lua deletes the results
--- when the front vacuum turns off, because the keys may have been moved.
+-- Keeps every pre-probe measurement, to tune the placement limits from real jobs
+local function LogPreProbe(keys)
+    local file = io.open("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\PreProbe_" .. os.date("%Y%m%d_%H%M%S") .. ".csv", "w")
+    if not file then return end
+    file:write("Position,Top,TopNearFront,FrontLeft,FrontRight\n")
+    for position, key in ipairs(keys) do
+        file:write(string.format("%d,%.4f,%.4f,%s,%s\n", position, key.top, key.topNearFront,
+            key.frontLeft and string.format("%.4f", key.frontLeft) or "",
+            key.frontRight and string.format("%.4f", key.frontRight) or ""))
+    end
+    file:close()
+end
+
+-- Compares each key with the median of all keys. Returns one line for each key that looks
+-- badly placed. limits = {height, front} in inches and {turn, tilt} in degrees.
+function ProbeScripts.FindMisplacedKeys(keys, topSpan, frontSpan, limits)
+    local LOWER_KEYS = {1, 3, 4, 6, 8, 9, 11, 13, 15, 16, 18, 20, 21, 23, 25, 27, 28, 30, 32, 33, 35, 37, 39, 40, 42, 44}
+    local UPPER_KEYS = {45, 47, 49, 51, 52, 54, 56, 57, 59, 61, 63, 64, 66, 68, 69, 71, 73, 75, 76, 78, 80, 81, 83, 85, 87, 88}
+
+    local tops, fronts = {}, {}
+    for _, key in ipairs(keys) do
+        table.insert(tops, key.top)
+        if key.frontLeft and key.frontRight then
+            table.insert(fronts, (key.frontLeft + key.frontRight) / 2)
+        end
+    end
+    local usualTop, usualFront = medianOf(tops), medianOf(fronts)
+
+    local lines = {}
+    for position, key in ipairs(keys) do
+        local problems = {}
+
+        local height = key.top - usualTop
+        if height > limits.height then
+            table.insert(problems, string.format("%.3f\" too high (not fully seated?)", height))
+        elseif height < -limits.height then
+            table.insert(problems, string.format("%.3f\" too low", -height))
+        end
+
+        local tilt = math.deg(math.atan((key.topNearFront - key.top) / topSpan))
+        if math.abs(tilt) > limits.tilt then
+            table.insert(problems, string.format("tilted %.1f degrees, front end %s", math.abs(tilt), tilt > 0 and "high" or "low"))
+        end
+
+        if key.frontLeft and key.frontRight then
+            local front = (key.frontLeft + key.frontRight) / 2 - usualFront
+            if front > limits.front then
+                table.insert(problems, string.format("%.3f\" too far back", front))
+            elseif front < -limits.front then
+                table.insert(problems, string.format("%.3f\" too far forward", -front))
+            end
+
+            local turn = math.deg(math.atan((key.frontRight - key.frontLeft) / frontSpan))
+            if math.abs(turn) > limits.turn then
+                table.insert(problems, string.format("turned %.1f degrees", math.abs(turn)))
+            end
+        else
+            table.insert(problems, "front not found")
+        end
+
+        if #problems > 0 then
+            table.insert(lines, string.format("Position %d (key %d or %d): %s", position,
+                LOWER_KEYS[position], UPPER_KEYS[position], table.concat(problems, ", ")))
+        end
+    end
+    return lines
+end
+
+
+-- First step of a keytop job: aligns G55/G68 to the bores, measures the top and front of
+-- every key, and warns about keys that sit badly in the fixture. InitialKeytopTrim cuts from
+-- these heights. ScreenLoad.lua deletes the results when the front vacuum turns off,
+-- because the keys may have been moved.
 function ProbeScripts.PreProbeKeytops(inst)
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
     if not FrontVacuumIsOn(inst, "Pre-probe") then return end
@@ -4931,8 +5001,12 @@ function ProbeScripts.PreProbeKeytops(inst)
     local BORE_SEPARATION = 46.0  -- inches between calibration bores
     local KEY_SPACING = 1.7  -- inches between white keys
     local FIRST_KEY_X = 1.75  -- X position of first key center
-    local SAMPLE_KEY_INTERVAL = 6  -- Probe every 6th key (keys 1, 7, 13, 19, 25)
     local NUM_KEYS = 26  -- Total white keys per section
+    local TOP_SPAN = 0.9  -- between the two touches on a key's top, front to back
+    local FRONT_SPAN = 0.6  -- between the two touches on a key's front, left to right
+    local FRONT_PROBE_Y = -1.75  -- Y position in front of keys for +Y probing (matches ProbeKeys)
+    local FRONT_MAX_TRAVEL = 1.0  -- a key further back than this counts as missing
+    local PROBE_DROP_DEPTH = 0.15  -- how far below the key tops the fronts are probed (matches ProbeKeys)
     local safeTraverseZ = 2.0  -- Safe Z height for traversing (work coords, relative to surface)
 
     -- Storage
@@ -4992,9 +5066,11 @@ function ProbeScripts.PreProbeKeytops(inst)
     local leftBoreDiameterY = doubleResults["+Y"] - doubleResults["-Y"]
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
 
-    -- Single tap calibration for -Z (only direction we need for key probing)
+    -- Single tap calibration for -Z and +Y (the directions used on the keys)
     local singleZResult = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
     calibrationOffsets["-Z"] = singleZResult - doubleResults["-Z"]
+    local singleYResult = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
+    calibrationOffsets["+Y"] = singleYResult - doubleResults["+Y"]
 
     -- Set XY datum at bore center
     mc.mcAxisSetPos(inst, mc.X_AXIS, 0)
@@ -5087,39 +5163,89 @@ function ProbeScripts.PreProbeKeytops(inst)
     mc.mcCntlSetLastError(inst, string.format("G68 rotation: %.4f degrees  |  bore separation %.4f\" (error %+.4f\", split %+.4f\")",
         angleDegrees, xDifference, separationError, -halfSeparationError))
 
-    -- ========== SAMPLE KEY Z HEIGHT PROBING ==========
+    -- ========== KEY TOPS ==========
 
-    mc.mcCntlSetLastError(inst, "Probing sample key heights...")
+    mc.mcCntlSetLastError(inst, "Probing key tops...")
 
     -- Move to safe height
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
 
-    local sampleZHeights = {}
-    local sampleCount = 0
+    local function probeTop(keyX, keyY)
+        if not ProbeScripts.ProtectedMove(inst, "work", keyX, keyY, nil, 300) then return nil end
+        return ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5) - calibrationOffsets["-Z"]
+    end
 
-    -- Probe every 6th key: keys 1, 7, 13, 19, 25 (indices 1, 7, 13, 19, 25)
-    for keyIndex = 1, NUM_KEYS, SAMPLE_KEY_INTERVAL do
-        local keyX = FIRST_KEY_X + (keyIndex - 1) * KEY_SPACING
-
-        if not ProbeScripts.ProtectedMove(inst, "work", keyX, 0, nil, 300) then
+    local keys, topHeights, allTops = {}, {}, {}
+    for keyIndex = 1, NUM_KEYS do
+        local key = {x = FIRST_KEY_X + (keyIndex - 1) * KEY_SPACING}
+        key.top = probeTop(key.x, 0)
+        key.topNearFront = key.top and probeTop(key.x, -TOP_SPAN)
+        if not key.topNearFront then
             mc.mcCntlGcodeExecuteWait(inst, "G69")
             return false
         end
 
-        -- Single tap probe with calibration
-        local zHeight = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
-        zHeight = zHeight - calibrationOffsets["-Z"]
-
-        table.insert(sampleZHeights, zHeight)
-        sampleCount = sampleCount + 1
-
-        mc.mcCntlSetLastError(inst, string.format("Sample %d: Z=%.4f", sampleCount, zHeight))
+        keys[keyIndex] = key
+        table.insert(topHeights, key.top)
+        table.insert(allTops, key.top)
+        table.insert(allTops, key.topNearFront)
+        mc.mcCntlSetLastError(inst, string.format("Key position %d: top %.4f, near front %.4f", keyIndex, key.top, key.topNearFront))
     end
 
-    local highestZ = math.max(table.unpack(sampleZHeights))
-    local lowestZ = math.min(table.unpack(sampleZHeights))
+    -- ========== KEY FRONTS ==========
+
+    mc.mcCntlSetLastError(inst, "Probing key fronts...")
+
+    local keyHeight = medianOf(topHeights)
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
+    if not ProbeScripts.ProtectedMove(inst, "work", keys[1].x - FRONT_SPAN / 2, FRONT_PROBE_Y, nil, 300)
+        or not ProbeScripts.ProtectedMove(inst, "work", nil, nil, keyHeight - PROBE_DROP_DEPTH) then
+        mc.mcCntlGcodeExecuteWait(inst, "G69")
+        return false
+    end
+
+    -- Returns nil if there is no key within reach
+    local function probeFront(x)
+        if not ProbeScripts.ProtectedMove(inst, "work", x, nil, nil, 300) then
+            ProbeScripts.StopWithMessage(inst, "Pre-probe stopped - the probe touched something in front of the keys")
+        end
+        local edge, touched = ProbeScripts.Probe(inst, 3, false, true, FRONT_MAX_TRAVEL, SINGLE_TAP_FEEDRATE, true, nil)
+        return touched and edge - calibrationOffsets["+Y"] or nil
+    end
+
+    for keyIndex, key in ipairs(keys) do
+        key.frontLeft = probeFront(key.x - FRONT_SPAN / 2)
+        key.frontRight = probeFront(key.x + FRONT_SPAN / 2)
+        mc.mcCntlSetLastError(inst, string.format("Key position %d: front %.4f / %.4f", keyIndex, key.frontLeft or 0, key.frontRight or 0))
+    end
 
     mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
+
+    -- ========== KEY PLACEMENT ==========
+
+    LogPreProbe(keys)
+    local problems = ProbeScripts.FindMisplacedKeys(keys, TOP_SPAN, FRONT_SPAN, {
+        height = mc.mcCntlGetPoundVar(inst, 546),
+        front = mc.mcCntlGetPoundVar(inst, 547),
+        turn = mc.mcCntlGetPoundVar(inst, 548),
+        tilt = mc.mcCntlGetPoundVar(inst, 549)
+    })
+    for _, problem in ipairs(problems) do mc.mcCntlSetLastError(inst, "KEY PLACEMENT: " .. problem) end
+    if #problems > 0 then
+        local result = wx.wxMessageBox(
+            "Check how these keys sit in the fixture. Positions count from the left.\n\n" .. table.concat(problems, "\n") ..
+            "\n\nYES -> The keys are fine, allow trimming\nNO  -> Fix the keys, then run Pre-probe again",
+            "Pre-probe -- Key Placement", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
+        if result ~= wx.wxYES then
+            mc.mcCntlGcodeExecuteWait(inst, "G69")
+            mc.mcCntlSetLastError(inst, "Fix the keys, then run Pre-probe again")
+            return false
+        end
+        mc.mcCntlSetLastError(inst, "Operator accepted the key placement")
+    end
+
+    local highestZ = math.max(table.unpack(allTops))
+    local lowestZ = math.min(table.unpack(allTops))
 
     -- ========== SAVE RESULTS FOR THE TRIM ==========
 

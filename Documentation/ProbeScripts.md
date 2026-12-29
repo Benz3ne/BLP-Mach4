@@ -626,7 +626,9 @@ Probes a tool holder to measure and save pocket position.
 
 ### ProbeScripts.PreProbeKeytops()
 
-**First step of a keytop job (M219).** Aligns G55/G68 to the two bores and measures 5 key tops (keys 1, 7, 13, 19, 25). Cuts nothing.
+**First step of a keytop job (M219).** Aligns G55/G68 to the two bores, then touches the top and front of all 26 keys in two places each. Cuts nothing.
+
+Warns about keys that are too high or low, too far forward or back, turned or tilted, compared with the limits in Keytop Settings (PV 546-549). Trimming stays blocked unless the operator accepts them. Every measurement is saved to `Logs\PreProbe_<date>_<time>.csv`.
 
 Saves G55, the rotation and the highest and lowest key to `Temp\PreProbe.txt`. ScreenLoad.lua deletes that file when the front vacuum turns off or Mach4 starts.
 
