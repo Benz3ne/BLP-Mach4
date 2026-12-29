@@ -568,13 +568,12 @@ function KeyCutting.Panel(parent)
         return made and loadChangedHalves()
     end
 
-    -- Makes the probe report of each half that isn't trimmed yet again when its data or the limits in
-    -- Keytop Settings have changed. The trim changes the data, so a trimmed half keeps its report.
-    -- Returns true if one was made.
+    -- Makes the probe report of each half again when its data or the limits in Keytop Settings have
+    -- changed. Returns true if one was made.
     local function updateReports()
         local made = false
         for name, half in pairs(halves) do
-            if half.probedTime and not half.trimTime then
+            if half.probedTime then
                 local source = half.folder .. " " .. half.csvTime .. settingValues(ProbeScripts.REPORT_SETTINGS)
                 if source ~= reportMadeFrom[name] then
                     reportMadeFrom[name] = source
