@@ -515,8 +515,10 @@ UIStates = {
 - Fixture (left bore): PV 540-541
 - Trim (usual removal depth): PV 544
 - Key placement limits for Probe Keys: PV 546-548
+- Side and shoulder reading limits for Probe Keys: PV 551-554
 - Key height limits for Make: PV 542-543
 - Finish for Make: PV 566-567
+- Glued keytop height tolerance for Shape: PV 555
 
 ---
 

@@ -3181,6 +3181,19 @@ KEYTOP_SETTINGS = {
         }
     },
     {
+        title = "Probe Keys: Side and Shoulder Readings",
+        settings = {
+            {var = 551, label = "X Reading Exclusion", unit = "in", default = 0.012,
+             tooltip = "Side readings on the front of a key this far from that side's median are left out of the slot check.\nMake still uses every reading."},
+            {var = 552, label = "Extra Side Probes", unit = "in", default = 0.010,
+             tooltip = "A side that is out of straight by more than this gets four extra touches."},
+            {var = 553, label = "Shoulder Spread", unit = "in", default = 0.060,
+             tooltip = "Probe Keys warns when the shoulder readings across the half differ by more than this."},
+            {var = 554, label = "Upper/Lower Shoulder", unit = "in", default = 0.015,
+             tooltip = "Probe Keys tells you when the two halves' shoulder lengths differ by this much."}
+        }
+    },
+    {
         title = "Make Toolpath: Key Height Limits",
         settings = {
             {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,
@@ -3196,6 +3209,13 @@ KEYTOP_SETTINGS = {
              tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
             {var = 567, label = "Front Corners", unit = "in", default = 0.085,
              tooltip = "Radius of the two front corners (0.020 to 0.150)."}
+        }
+    },
+    {
+        title = "Shape: Glued Keytop Check",
+        settings = {
+            {var = 555, label = "Height Tolerance", unit = "in", default = 0.005,
+             tooltip = "Shape flags new keytops that sit this much higher or lower than expected, on average."}
         }
     }
 }

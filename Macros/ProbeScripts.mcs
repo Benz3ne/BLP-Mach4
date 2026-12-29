@@ -3935,8 +3935,8 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local FIRST_KEY_X = 1.75  -- X position of first key center
     local BORE_SEPARATION = 46.0  -- inches between calibration bores
     local PROBE_DROP_DEPTH = 0.15  -- how far below its own top each key's sides, front and shoulders are probed
-    local LINEARITY_THRESHOLD = 0.01  -- maximum deviation before adding extra probe points
-    local X_OUTLIER_THRESHOLD = 0.012 -- chip/outlier threshold for X edge validation
+    local LINEARITY_THRESHOLD = mc.mcCntlGetPoundVar(inst, 552)  -- maximum deviation before adding extra probe points
+    local X_OUTLIER_THRESHOLD = mc.mcCntlGetPoundVar(inst, 551)  -- chip/outlier threshold for X edge validation
     local safeTraverseZ = 2.0  -- safe Z height in work coords
     local ID_HOLE_DEPTH_THRESHOLD = -0.05  -- halfway between 0 and -0.1
     local NUM_KEYS = 26  -- total white keys per section
@@ -4832,7 +4832,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
             table.insert(validationErrors, string.format(
                 "SHOULDER LENGTH  %.4f\"  but %d/%d readings removed as outliers (%.0f%%)  -- check for worn or damaged keys",
                 shoulderLengthEst, shoulderInfo.dropped, shoulderInfo.n, shoulderInfo.dropped / shoulderInfo.n * 100))
-        elseif shoulderInfo.cleanSpread > 0.060 then
+        elseif shoulderInfo.cleanSpread > mc.mcCntlGetPoundVar(inst, 553) then
             table.insert(validationErrors, string.format(
                 "SHOULDER LENGTH  %.4f\"  clean spread %.4f\" is large -- high variation in shoulder depth across section",
                 shoulderLengthEst, shoulderInfo.cleanSpread))
@@ -4851,7 +4851,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     -- toolpaths live in one shared Fusion document. This is just a heads-up --
     -- no correction is applied or sent here. Reconciling the two is entirely
     -- done in Generate File (shared middle-C shoulder by default).
-    local SHOULDER_LENGTH_LIMIT = 0.015
+    local SHOULDER_LENGTH_LIMIT = mc.mcCntlGetPoundVar(inst, 554)
     if shoulderLengthEst and not afterTrim then
         local siblingInfo = ProbeScripts.FindShoulderSibling(params.make, params.serial, keyHalfName)
         if siblingInfo and siblingInfo.value then
@@ -5700,7 +5700,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- rotation is squared away, and only now is the left bore's single-tap -Z calibration
     -- offset (calibrationOffsets["-Z"]) meaningful to apply to a single-tap reading.
     local KEYTOP_MATERIAL_THICKNESS = 0.07  -- new keytop material thickness; not expected to change
-    local Z_VALIDATION_TOLERANCE = 0.005  -- accounts for glue line thickness
+    local Z_VALIDATION_TOLERANCE = mc.mcCntlGetPoundVar(inst, 555)  -- accounts for glue line thickness
     local KEY_PROBE_Y = 0  -- same Y used for Z-height probing in ProbeKeys/InitialKeytopTrim
     local Z_VALIDATION_KEY_INTERVAL = 6  -- keys 1, 7, 13, 19, 25 -- same sampling as InitialKeytopTrim
     -- Probed furthest +X key first, working back toward -X -- the machine is
