@@ -29,6 +29,7 @@ local inst = mc.mcGetInstance()
 -- ---------- Settings ----------
 
 local REFRESH_MS = 500
+local HOVER_MS = 100                -- how often the cursor's place is checked
 local TAP_MS = 50                   -- from a tap to its action
 local FILE_CHECK_SECONDS = 2
 
@@ -55,13 +56,17 @@ local STEPS = {
 }
 
 -- Pound variables the toolpath depends on, set in the Keytop Settings window (ScreenLoad.lua)
-local TOOLPATH_SETTINGS = {542, 543, 566, 567}
+local TOOLPATH_SETTINGS = {542, 543, 566, 567, 568}
 
 local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
     blue = "#1F5FBF", green = "#1E8449", amber = "#B9770E", red = "#C0392B", gray = "#9AA3AB",
+    button = "#DDE3E9",
     keyWaiting = "#E3E6E9", keyProbed = "#BBD3F2", keyGood = "#BFE5CB", keyBad = "#F5B7B1",
 }
+
+-- What each button color turns into while the cursor is over the button
+local HOVER_FILL = {[COLOR.button] = "#C3D4EA", [COLOR.blue] = "#3F7DDB", [COLOR.card] = "#E6EEF8"}
 
 
 -- ---------- Reading files ----------
@@ -112,8 +117,8 @@ local function rotate(x, y, degrees, cx, cy)
     return (x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy
 end
 
--- The finished keytop shape as a closed list of {x, y}
-local function keyOutline(size, shoulderLength, cornerRadius)
+-- The finished keytop shape as a closed list of {x, y}. frontShift: how far its front moved with the trim.
+local function keyOutline(size, shoulderLength, cornerRadius, frontShift)
     local half, r = size.width / 2, cornerRadius
     local shoulderY = DATUM_Y + shoulderLength
     local shape = {}
@@ -136,7 +141,7 @@ local function keyOutline(size, shoulderLength, cornerRadius)
     local outline = {}
     for i, p in ipairs(shape) do
         local x, y = rotate(p[1], p[2], size.angle, 0, DATUM_Y)
-        outline[i] = {x + size.x, y}
+        outline[i] = {x + size.x, y + frontShift}
     end
     return outline
 end
@@ -246,10 +251,11 @@ local function readHalf(piano, name)
 
     -- Draw the keys with the shoulder length and corner the toolpath was made with.
     -- Without a toolpath, use this half's own measured shoulder.
-    local usedShoulder, cornerRadius
-    if half.toolpathState == "ready" then usedShoulder, cornerRadius = KeyJob.usedShoulder(folder) end
+    local usedShoulder, cornerRadius, frontTrimY
+    if half.toolpathState == "ready" then usedShoulder, cornerRadius, frontTrimY = KeyJob.usedShoulder(folder) end
+    half.frontShift = (frontTrimY or KeyJob.frontTrimY(session)) - KeyJob.FRONT_TRIM_Y
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
-    half.shoulderY = half.shoulder and DATUM_Y + half.shoulder
+    half.shoulderY = half.shoulder and DATUM_Y + half.frontShift + half.shoulder
     half.keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv")
 
     half.keys = KeyJob.readKeys(folder)
@@ -259,7 +265,7 @@ local function readHalf(piano, name)
         if key.size then
             half.probedCount = half.probedCount + 1
             if half.shoulder then
-                key.outline = keyOutline(key.size, half.shoulder, cornerRadius or DEFAULT_CORNER_RADIUS)
+                key.outline = keyOutline(key.size, half.shoulder, cornerRadius or DEFAULT_CORNER_RADIUS, half.frontShift)
             end
         end
         if key.outline and usedShoulder and half.toolpath then
@@ -391,6 +397,7 @@ function KeyCutting.Panel(parent)
     local selected = 1                      -- key position 1-26
     local viewer = nil                      -- the 3D window, once it has been opened
     local buttons = {}                      -- tap areas of the last painted page
+    local cursorX, cursorY = -1, -1
     local lastFileCheck, seenActivity, seenFiles = 0, 0, {}
     local madeFrom, toolpathProblems = {}, {}   -- by half: the data the toolpath was last made from
     local trimFolder = nil                  -- the half that can be trimmed now
@@ -475,6 +482,12 @@ function KeyCutting.Panel(parent)
         end
         text(dc, line, x, y, size, color)
         return y + size + 2
+    end
+
+    -- The color of a button, a little different while the cursor is over it
+    local function buttonFill(x, y, w, h, fill)
+        local isOver = cursorX >= x and cursorX < x + w and cursorY >= y and cursorY < y + h
+        return isOver and HOVER_FILL[fill] or fill
     end
 
     local function tapArea(x, y, w, h, action)
@@ -615,7 +628,7 @@ function KeyCutting.Panel(parent)
         for i, name in ipairs({"Lower", "Upper"}) do
             local x = 326 + (i - 1) * 122
             local chosen = halfName == name
-            box(dc, x, 4, 118, 26, chosen and COLOR.blue or COLOR.card, chosen and COLOR.blue or COLOR.border)
+            box(dc, x, 4, 118, 26, buttonFill(x, 4, 118, 26, chosen and COLOR.blue or COLOR.card), chosen and COLOR.blue or COLOR.border)
             centered(dc, name == "Lower" and "Lower  1-44" or "Upper  45-88", x, 4, 118, 26, 13,
                 chosen and "#FFFFFF" or COLOR.text, true)
             tapArea(x, 4, 118, 26, function() showHalf(name) end)
@@ -720,7 +733,7 @@ function KeyCutting.Panel(parent)
         box(dc, area.x, area.y, area.w, area.h, COLOR.card, COLOR.border)
         if fullReport then
             local buttonX, buttonY = area.x + area.w - 126, area.y + 5
-            box(dc, buttonX, buttonY, 120, 24, "#DDE3E9", COLOR.blue)
+            box(dc, buttonX, buttonY, 120, 24, buttonFill(buttonX, buttonY, 120, 24, COLOR.button), COLOR.blue)
             centered(dc, "View full report", buttonX, buttonY, 120, 24, 12, COLOR.text, true)
             tapArea(buttonX, buttonY, 120, 24, function()
                 wx.wxExecute('notepad.exe "' .. fullReport .. '"')
@@ -744,7 +757,8 @@ function KeyCutting.Panel(parent)
     local function drawViewButton(dc)
         local area = VIEW_BUTTON
         local ready3D = halves[halfName].toolpath ~= nil
-        box(dc, area.x, area.y, area.w, area.h, ready3D and "#DDE3E9" or COLOR.page, ready3D and COLOR.blue or COLOR.border)
+        local fill = buttonFill(area.x, area.y, area.w, area.h, ready3D and COLOR.button or COLOR.page)
+        box(dc, area.x, area.y, area.w, area.h, fill, ready3D and COLOR.blue or COLOR.border)
         centered(dc, "View toolpath in 3D", area.x, area.y, area.w, area.h, 17,
             ready3D and COLOR.text or COLOR.gray, true)
         if ready3D then tapArea(area.x, area.y, area.w, area.h, openViewer) end
@@ -772,8 +786,8 @@ function KeyCutting.Panel(parent)
             text(dc, step.title, 46, y + 22, 15, COLOR.text, true)
             text(dc, status[i].text, 46, y + 43, 11, status[i].color, false, 188)
 
-            local fill = running and COLOR.page or isNext and COLOR.blue or "#DDE3E9"
-            box(dc, 240, y + 12, 70, 54, fill, running and COLOR.border or COLOR.blue)
+            local fill = running and COLOR.page or isNext and COLOR.blue or COLOR.button
+            box(dc, 240, y + 12, 70, 54, buttonFill(240, y + 12, 70, 54, fill), running and COLOR.border or COLOR.blue)
             centered(dc, step.button, 240, y + 12, 70, 54, 14,
                 running and COLOR.gray or isNext and "#FFFFFF" or COLOR.text, true)
             tapArea(240, y + 12, 70, 54, function()
@@ -790,7 +804,7 @@ function KeyCutting.Panel(parent)
     end
 
     local function drawFixtureButton(dc)
-        box(dc, 4, 428, 314, 28, COLOR.card, COLOR.border)
+        box(dc, 4, 428, 314, 28, running and COLOR.card or buttonFill(4, 428, 314, 28, COLOR.card), COLOR.border)
         centered(dc, "Probe the fixture and set G55", 4, 428, 314, 28, 12, running and COLOR.gray or COLOR.text)
         tapArea(4, 428, 314, 28, function()
             if not running then mc.mcCntlMdiExecute(inst, "M218") end
@@ -847,15 +861,19 @@ function KeyCutting.Panel(parent)
         event:Skip()
     end)
 
+    local function buttonAt(x, y)
+        for _, b in ipairs(buttons) do
+            if x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h then return b end
+        end
+    end
+
     -- Mach4 keeps the button release to itself, so taps are taken on the press. The action waits
     -- until the press is over, because opening a window in the middle of it loses later taps.
-    local timer = wx.wxTimer(page)
+    local timer = wx.wxTimer(page, wx.wxNewId())
     local tapped = nil
     local function onPress(event)
-        local x, y = event:GetX() / sx, event:GetY() / sy
-        for _, b in ipairs(buttons) do
-            if x >= b.x and x < b.x + b.w and y >= b.y and y < b.y + b.h then tapped = b.action end
-        end
+        local button = buttonAt(event:GetX() / sx, event:GetY() / sy)
+        if button then tapped = button.action end
         if tapped then timer:Start(TAP_MS, wx.wxTIMER_ONE_SHOT) end
     end
     page:Connect(wx.wxEVT_LEFT_DOWN, onPress)
@@ -887,11 +905,24 @@ function KeyCutting.Panel(parent)
         local machineChanged = checkMachine()
         if filesChanged or machineChanged then redraw() end
     end
-    page:Connect(wx.wxEVT_TIMER, refresh)
+    page:Connect(timer:GetId(), wx.wxEVT_TIMER, refresh)
+
+    -- Redraws when the cursor moves on or off a button
+    local hoverTimer = wx.wxTimer(page, wx.wxNewId())
+    local function followCursor()
+        hoverTimer:Start(HOVER_MS, wx.wxTIMER_ONE_SHOT)
+        if not page:IsShownOnScreen() then return end
+        local place = page:ScreenToClient(wx.wxGetMousePosition())
+        local before = buttonAt(cursorX, cursorY)
+        cursorX, cursorY = place:GetX() / sx, place:GetY() / sy
+        if buttonAt(cursorX, cursorY) ~= before then redraw() end
+    end
+    page:Connect(hoverTimer:GetId(), wx.wxEVT_TIMER, followCursor)
 
     choosePiano(NEW_PIANO, "Lower")
     layout()
     refresh()
+    followCursor()
 end
 
 return KeyCutting

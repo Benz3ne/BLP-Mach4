@@ -278,14 +278,14 @@ function ToolpathView.open(parent, firstHalf, firstPosition)
         if z > half.keyHeight + PLASTIC and toward[3] > 0.001 then return true end
         local size = key.size
         local a = math.rad(-size.angle)
-        local dx, dy = x - size.x, y - DATUM_Y
+        local dx, dy = x - size.x, y - DATUM_Y - half.frontShift
         local across = dx * math.cos(a) - dy * math.sin(a)
         local isTail = y > half.shoulderY
         local left = -size.width / 2 + (isTail and size.leftStep or 0)
         local rightSide = size.width / 2 - (isTail and size.rightStep or 0)
         if toward[1] > 0.001 and across > rightSide then return true end
         if toward[1] < -0.001 and across < left then return true end
-        return toward[2] < -0.001 and y < FRONT_Y
+        return toward[2] < -0.001 and y < FRONT_Y + half.frontShift
     end
 
     local function drawMoves(dc, key, inFront)

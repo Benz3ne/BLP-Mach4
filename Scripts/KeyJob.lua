@@ -20,6 +20,7 @@ local inst = mc.mcGetInstance()
 -- Pound variables set in the Keytop Settings window (ScreenLoad.lua)
 local LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR = 542, 543
 local EDGE_CHAMFER_VAR, LIP_FILLET_VAR = 566, 567
+local FRONT_TRIM_VAR = 568
 
 local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail above
 local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
@@ -175,6 +176,7 @@ local function readSession(folder)
     session.probedTime = timeOf("ProbeKeys %a+ Half Completed")
     session.trimTime = timeOf("Initial Trim Started")
     session.shapedTime = timeOf("Final Shaping Started")
+    session.frontTrimY = tonumber(lastMatch(session.text, "fronts cut to Y(%-[%d.]+)"))
     return session
 end
 
@@ -194,17 +196,25 @@ end
 
 -- ---------- Making the toolpath ----------
 
--- The shoulder length and front corner radius a half's .tap was made with. Files made by
--- Fusion don't say, but Fusion's log does.
+-- Where a half's fronts were trimmed, or will be when no front trim is recorded yet
+local function frontTrimY(session)
+    return session.frontTrimY or mc.mcCntlGetPoundVar(inst, FRONT_TRIM_VAR)
+end
+
+-- The shoulder length, front corner radius and front trim Y a half's .tap was made with. Files
+-- made by Fusion don't say, but Fusion's log has the first two.
 local function usedShoulder(folder)
     local tap = readFile(LOGS .. folder .. "\\" .. folder .. ".tap") or ""
     local shoulder, lipFillet = tap:match("SHOULDER=([%d.]+).- LIP=([%d.]+)")
-    if shoulder then return tonumber(shoulder), tonumber(lipFillet) end
+    if shoulder then
+        return tonumber(shoulder), tonumber(lipFillet),
+            tonumber(tap:match("FRONT=(%-[%d.]+)")) or KeyToolpaths.FRONT_TRIM_Y
+    end
 
     local log = readFile(LOGS .. folder .. "\\DEBUG_" .. folder .. ".txt") or ""
     return tonumber(lastMatch(log, "ShoulderLength = ([%d.]+) in")
             or lastMatch(log, "ShoulderLength" .. folder:match("%a+$") .. " = ([%d.]+) in")),
-        tonumber(lastMatch(log, "LipFillet = ([%d.]+) in"))
+        tonumber(lastMatch(log, "LipFillet = ([%d.]+) in")), KeyToolpaths.FRONT_TRIM_Y
 end
 
 local function otherHalf(folder)
@@ -212,16 +222,36 @@ local function otherHalf(folder)
     return (folder:gsub("%a+$", otherName)), otherName
 end
 
--- Both halves share one shoulder length, so they meet at middle C. Once a half has been cut,
--- its length stays. Before that it is the average of both halves near middle C.
+-- A shoulder length starts at the trimmed front. In a half whose fronts aren't trimmed yet it
+-- starts at the old front, so what the trim will take off comes off the length.
+local function lengthAfterTrim(folder, session, length)
+    if session.frontTrimY then return length end
+    local fronts = {}
+    for _, key in ipairs(readKeys(folder)) do
+        for _, point in ipairs(key.points and key.points[3] or {}) do table.insert(fronts, point.y) end
+    end
+    return length - math.max(0, frontTrimY(session) - ProbeScripts.Median(fronts))
+end
+
+-- Both halves share one shoulder position, so they meet at middle C. Once a half has been cut,
+-- its position stays. Before that it is the average of both halves near middle C.
+-- Returns it as a length from this half's trimmed front.
 local function sharedShoulder(folder)
     local mine = ProbeScripts.ReadShoulderInfo(folder)
     local otherFolder = otherHalf(folder)
     local other = ProbeScripts.ReadShoulderInfo(otherFolder)
-    local cutShoulder = mine.shaped and usedShoulder(folder)
-        or other and other.shaped and usedShoulder(otherFolder)
-    if cutShoulder then return cutShoulder end
-    if other and other.junction then return (mine.junction + other.junction) / 2 end
+    local frontY = frontTrimY(readSession(folder))
+
+    local length, _, usedFrontY
+    if mine.shaped then length, _, usedFrontY = usedShoulder(folder) end
+    if not length and other and other.shaped then length, _, usedFrontY = usedShoulder(otherFolder) end
+    if length then return length + usedFrontY - frontY end
+
+    if other and other.junction then
+        local session = readSession(otherFolder)
+        local otherLength = lengthAfterTrim(otherFolder, session, other.junction)
+        return (mine.junction + otherLength + frontTrimY(session) - frontY) / 2
+    end
     return mine.junction
 end
 
@@ -262,7 +292,8 @@ local function makeToolpath(folder)
         lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
         highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
         edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
-        lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR)}
+        lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR),
+        frontTrimY = frontTrimY(readSession(folder))}
 
     if not job.shoulderLength or not job.keyHeight then
         return "The probe data has no shoulder length or key height. Probe the " .. job.half .. " half again."
@@ -274,7 +305,7 @@ local function makeToolpath(folder)
     end
     problems = KeyToolpaths.finishProblems(job)
     if #problems > 0 then
-        return table.concat(problems, "\n") .. "\n\nChange the finish in Keytop Settings."
+        return table.concat(problems, "\n") .. "\n\nChange it in Keytop Settings."
     end
 
     local built, gcode = pcall(KeyToolpaths.build, job)
@@ -293,6 +324,8 @@ KeyJob.noteName = noteName
 KeyJob.readSession = readSession
 KeyJob.readKeys = readKeys
 KeyJob.usedShoulder = usedShoulder
+KeyJob.frontTrimY = frontTrimY
+KeyJob.FRONT_TRIM_Y = KeyToolpaths.FRONT_TRIM_Y
 KeyJob.questions = questions
 KeyJob.makeToolpath = makeToolpath
 
