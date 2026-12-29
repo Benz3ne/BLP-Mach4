@@ -615,7 +615,7 @@ Probes a tool holder to measure and save pocket position.
 - Fixture ID detection via 10-bit binary holes
 - Auto-detect lower/upper key set from shoulder geometry
 - Top and front of every key
-- One report at the end: keys higher or lower than their neighbors, too far forward or back, or turned (limits are PV 546-548 in Keytop Settings)
+- One report at the end (`_ValidationReport.txt`, where each warning starts with "- " for the Key Cutting page): keys higher or lower than their neighbors, too far forward or back, or turned (limits are PV 546-548 in Keytop Settings)
 - Slot check in the same report: each key's shoulders against the shape that belongs in its slot. Keys with the same shape (such as C and F, or B and E) can't be told apart
 - The front (PV 570), sides (PV 571) and shoulders (PV 572) are probed at their own depths below that key's own top. All start at 0.15". PV 569 is the Y of the top touch
 - X edge probing at 6 Y positions with linearity analysis
@@ -625,7 +625,7 @@ Probes a tool holder to measure and save pocket position.
 **Output:**
 - CSV file with all probe data
 - Report file with calibration info and fixture ID
-- `Temp\TrimSetup.txt` for the trim. ScreenLoad.lua deletes it when the front vacuum turns off or Mach4 starts
+- `Temp\TrimSetup.txt` for the trim. ScreenLoad.lua deletes it when the front vacuum turns off, or when the screen loads with the vacuum off
 
 **After the trim:** M219 runs `ProbeKeys(inst, true)`. It probes the keys again, writes its own `_AfterTrim` files, and reports how far each surface is from the main data. Nothing else uses those files.
 
@@ -633,17 +633,19 @@ Probes a tool holder to measure and save pocket position.
 
 ### ProbeScripts.InitialKeytopTrim()
 
-**Trims the old keytops using the ProbeKeys results (M210).** Does no probing.
+**Trims the old keytops using the ProbeKeys results (M210).** Only probes when "Re-probe tops first" is ticked.
 
 **Dialog Options:**
-- Top and Front / Top Only
-- Removal Depth (inches), measured from the highest probed key
-- Additional Top Only: lowers Z from the last trim and reruns the top toolpath
+- Remove from tops: measured from the 75th percentile of the probed tops (`ProbeScripts.TopHeightForTrim`)
+- Re-probe tops first: loads T1, measures all 26 tops again and puts them in the half's CSV. Ticked when the keys were already trimmed
+- Trim the fronts: unticked when the fronts were already trimmed
+- Extra from fronts: added to the last recorded front cut, or to Front Trim Y (PV 568) when there is none. The result must be between Y-1.24 and Y-1.14
 
 **Process:**
 1. Reads the ProbeKeys results. Stops if there are none, or if G55 X/Y has changed since
-2. Sets G55 Z at the highest key minus the removal depth, and restores the G68 rotation
+2. Sets G55 Z at the 75th percentile height minus the removal, and restores the G68 rotation
 3. Combines the trim G-code files and queues them for the PLC to load and start when idle
+   It refuses a cut more than 0.25" below the highest key
 4. Moves the tops and fronts in the half's CSV to the cut surfaces, so Make and Final Keytop Shaping use the trimmed keys
 
 **Prerequisites:**

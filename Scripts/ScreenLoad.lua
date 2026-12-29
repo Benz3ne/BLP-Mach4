@@ -3453,7 +3453,12 @@ CleanupTemp()
 function ClearTrimSetup()
     os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt")
 end
-ClearTrimSetup()
+
+-- The front vacuum is off when Mach4 starts, so old heights are cleared. When only the screen is
+-- loaded again, the vacuum is still holding the keys and the heights stay good.
+if mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)) == 0 then
+    ClearTrimSetup()
+end
 
 -- Process deferred G-code loading (called from PLC when machine is idle)
 -- Macros can't load G-code files directly (error -18), so they write a marker file.
