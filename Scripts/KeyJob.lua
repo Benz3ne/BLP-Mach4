@@ -180,6 +180,7 @@ local function readSession(folder)
     session.probedTime = timeOf("ProbeKeys %a+ Half Completed")
     session.trimTime = timeOf("Initial Trim Started")
     session.shapedTime = timeOf("Final Shaping Started")
+    session.probeAgain = session.text:find("Operator will fix the keys and probe again", 1, true) ~= nil
     session.frontTrimY = tonumber(lastMatch(session.text, "fronts cut to Y(%-[%d.]+)"))
     session.lockedFrontY = ProbeScripts.LockedFrontY(folder)
     return session
