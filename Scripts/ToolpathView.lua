@@ -39,6 +39,7 @@ local EDGE_COLOR, PROBE_COLOR, RAPID_COLOR, TOOL_BODY_COLOR = "#8A8F94", "#D3540
 local TOOLS = {
     [15] = {color = "#8E9AA6", label = "Top rough"},
     [19] = {color = "#1F5FBF", label = "Top finish"},
+    [14] = {color = "#E0218A", label = "Corners rough"},
     [16] = {color = "#7D3C98", label = "Corners"},
     [13] = {color = "#C0392B", label = "Chamfer"},
     [17] = {color = "#5D6D7E", label = "Front rough"},
@@ -458,7 +459,7 @@ function ToolpathView.open(parent, firstHalf, firstPosition)
     end
     layerBox("keytop", "Keytop", "#FAF8F0")
     layerBox("probe", "Probed points", PROBE_COLOR)
-    for _, tool in ipairs({15, 19, 16, 13, 17, 11, 12, 18}) do
+    for _, tool in ipairs({15, 19, 14, 16, 13, 17, 11, 12, 18}) do
         layerBox(tool, TOOLS[tool].label, TOOLS[tool].color)
     end
     layerBox("rapids", "Rapids", RAPID_COLOR)

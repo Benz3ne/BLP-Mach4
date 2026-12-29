@@ -34,6 +34,13 @@ local CUTS = {
     -- Lightens the shoulder corners before the top finish goes around them. Same tool.
     cornerBites = {offset = 0.119, passRadii = {0.110, 0.045}, reach = 0.330, lead = 0.050},
 
+    -- Takes most of the plastic out of the corners, so the small tool after it clogs less.
+    -- The 1/16" tool stays 0.015" clear of the finished edges.
+    cornerRough = {name = "SHOULDER CORNERS ROUGH", tool = 14, diameter = 0.0625, kind = "FLAT END MILL",
+        rpm = 18000, feed = 40, plungeFeed = 40,
+        above = -0.040, offset = 0.046, passRadii = {0.060, 0}, reach = 0.160, lead = 0.050,
+        retract = 0.27, clearance = 0.67},
+
     corners = {name = "SHOULDER CORNERS", tool = 16, diameter = 0.057, kind = "FLAT END MILL",
         rpm = 24000, feed = 40, plungeFeed = 40,
         above = -0.040, offset = 0.0285, passRadii = {0.040, 0}, reach = 0.144, lead = 0.050,
@@ -475,9 +482,8 @@ local function topFinish(program, job)
 end
 
 -- Cleans the inside corner where the tail meets the shoulder, which the
--- top finish tool is too big to reach
-local function corners(program, job)
-    local cut = CUTS.corners
+-- top finish tool is too big to reach. cut is the 1/16" pass or the 1/32" pass after it.
+local function corners(program, job, cut)
     local goDown = plunger(program, job, cut)
     cornerPasses(program, job, cut, cut.feed, goDown, function() program.rapidZ(job.keyHeight + cut.retract) end)
     program.finish(cut)
@@ -701,7 +707,7 @@ function KeyToolpaths.build(job)
     program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f)",
         job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet)
     for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer, CUTS.topRough,
-        CUTS.corners, CUTS.frontRough, CUTS.underpass, CUTS.topFinish}) do
+        CUTS.cornerRough, CUTS.corners, CUTS.frontRough, CUTS.underpass, CUTS.topFinish}) do
         program.add("(T%d D=%g - %s)", cut.tool, cut.diameter, cut.kind)
     end
     program.add("G90 G94 G91.1 G40 G49 G17")
@@ -710,7 +716,8 @@ function KeyToolpaths.build(job)
 
     topRough(program, job)
     topFinish(program, job)
-    corners(program, job)
+    corners(program, job, CUTS.cornerRough)
+    corners(program, job, CUTS.corners)
     chamfer(program, job)
     frontRough(program, job)
     frontEdges(program, job, CUTS.frontLeft, "left")
