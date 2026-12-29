@@ -4,7 +4,8 @@
 -- KeyJob.makeToolpath works out the toolpath from the data as it is now and writes the
 -- half's .tap file. The Key Cutting tab (KeyCutting.lua) does this as soon as the keys are
 -- trimmed, and Final Keytop Shaping (M211) does it again right before it cuts, so an
--- outdated toolpath is never used.
+-- outdated toolpath is never used. Before the trim it makes a preview, in a file of its own
+-- that is only looked at and never cut.
 --
 -- Loaded with dofile by both. Needs ProbeScripts.mcs.
 
@@ -21,6 +22,9 @@ local inst = mc.mcGetInstance()
 local LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR = 542, 543
 local EDGE_CHAMFER_VAR, LIP_FILLET_VAR = 566, 567
 local FRONT_TRIM_VAR = 568
+local REMOVAL_DEPTH_VAR = 544
+
+local PREVIEW = "_Preview"         -- added to a half's name for its preview file
 
 local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail above
 local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
@@ -203,8 +207,8 @@ end
 
 -- The shoulder length, front corner radius and front trim Y a half's .tap was made with. Files
 -- made by Fusion don't say, but Fusion's log has the first two.
-local function usedShoulder(folder)
-    local tap = readFile(LOGS .. folder .. "\\" .. folder .. ".tap") or ""
+local function usedShoulder(folder, isPreview)
+    local tap = readFile(LOGS .. folder .. "\\" .. folder .. (isPreview and PREVIEW or "") .. ".tap") or ""
     local shoulder, lipFillet = tap:match("SHOULDER=([%d.]+).- LIP=([%d.]+)")
     if shoulder then
         return tonumber(shoulder), tonumber(lipFillet),
@@ -240,19 +244,21 @@ local function sharedShoulder(folder)
     local mine = ProbeScripts.ReadShoulderInfo(folder)
     local otherFolder = otherHalf(folder)
     local other = ProbeScripts.ReadShoulderInfo(otherFolder)
-    local frontY = frontTrimY(readSession(folder))
+    local mySession = readSession(folder)
+    local frontY = frontTrimY(mySession)
 
     local length, _, usedFrontY
     if mine.shaped then length, _, usedFrontY = usedShoulder(folder) end
     if not length and other and other.shaped then length, _, usedFrontY = usedShoulder(otherFolder) end
     if length then return length + usedFrontY - frontY end
 
-    if other and other.junction then
+    local myLength = mine.junction and lengthAfterTrim(folder, mySession, mine.junction)
+    if myLength and other and other.junction then
         local session = readSession(otherFolder)
         local otherLength = lengthAfterTrim(otherFolder, session, other.junction)
-        return (mine.junction + otherLength + frontTrimY(session) - frontY) / 2
+        return (myLength + otherLength + frontTrimY(session) - frontY) / 2
     end
-    return mine.junction
+    return myLength
 end
 
 -- What the operator has to confirm before this half is shaped, as a list of sentences
@@ -274,9 +280,17 @@ local function questions(folder)
     return list
 end
 
--- Writes the half's shaping file from its data as it is now. Nothing moves.
+-- Height of a half's keys. For a preview, the height the usual trim will leave.
+local function keyHeight(folder, isPreview)
+    local csv = LOGS .. folder .. "\\" .. folder .. ".csv"
+    if not isPreview then return ProbeScripts.KeyHeightFromCSV(csv) end
+    local topHeight = ProbeScripts.TopHeightForTrim(csv)
+    return topHeight and topHeight - mc.mcCntlGetPoundVar(inst, REMOVAL_DEPTH_VAR)
+end
+
+-- Writes the half's shaping file from its data as it is now, or its preview file. Nothing moves.
 -- Returns nil, or why the file could not be made.
-local function makeToolpath(folder)
+local function makeToolpath(folder, isPreview)
     local base = LOGS .. folder .. "\\" .. folder
     local keys = readKeys(folder)
     local missing = {}
@@ -288,7 +302,7 @@ local function makeToolpath(folder)
     end
 
     local job = {half = folder:match("%a+$"), keys = keys, shoulderLength = sharedShoulder(folder),
-        keyHeight = ProbeScripts.KeyHeightFromCSV(base .. ".csv"),
+        keyHeight = keyHeight(folder, isPreview),
         lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
         highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
         edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
@@ -310,8 +324,9 @@ local function makeToolpath(folder)
 
     local built, gcode = pcall(KeyToolpaths.build, job)
     if not built then return gcode end
-    local file = io.open(base .. ".tap", "w")
-    if not file then return "The toolpath file could not be written:\n" .. base .. ".tap" end
+    local path = base .. (isPreview and PREVIEW or "") .. ".tap"
+    local file = io.open(path, "w")
+    if not file then return "The toolpath file could not be written:\n" .. path end
     file:write(gcode)
     file:close()
     return nil
@@ -325,6 +340,8 @@ KeyJob.readSession = readSession
 KeyJob.readKeys = readKeys
 KeyJob.usedShoulder = usedShoulder
 KeyJob.frontTrimY = frontTrimY
+KeyJob.keyHeight = keyHeight
+KeyJob.PREVIEW = PREVIEW
 KeyJob.FRONT_TRIM_Y = KeyToolpaths.FRONT_TRIM_Y
 KeyJob.questions = questions
 KeyJob.makeToolpath = makeToolpath

@@ -396,7 +396,8 @@ function ToolpathView.open(parent, firstHalf, firstPosition)
 
     local function describe()
         local keyText = showAll and "all keys" or "key " .. half.keys[position].number
-        title:SetLabel(half.folder:gsub("_", " ") .. ", " .. keyText)
+        local preview = half.isPreview and ", preview before the trim" or ""
+        title:SetLabel(half.folder:gsub("_", " ") .. ", " .. keyText .. preview)
         if not half.toolpath then
             progress:SetLabel("No toolpath made yet")
         else
