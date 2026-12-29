@@ -627,6 +627,8 @@ Probes a tool holder to measure and save pocket position.
 - Report file with calibration info and fixture ID
 - `Temp\TrimSetup.txt` for the trim. ScreenLoad.lua deletes it when the front vacuum turns off, or when the screen loads with the vacuum off
 
+**Changing the limits later:** `ProbeScripts.RemakeReport(folder)` writes the `_ValidationReport.txt` again from the saved data. The Key Cutting page calls it when one of `ProbeScripts.REPORT_SETTINGS` changes. The probe positions and depths (PV 569-572) and Extra Side Probes (PV 552) need a new probe run.
+
 **After the trim:** M219 runs `ProbeKeys(inst, true)`. It probes the keys again, writes its own `_AfterTrim` files, and reports how far each surface is from the main data. Nothing else uses those files.
 
 ---
@@ -640,6 +642,7 @@ Probes a tool holder to measure and save pocket position.
 - Re-probe tops first: loads T1, measures all 26 tops again and puts them in the half's CSV. Ticked when the keys were already trimmed
 - Trim the fronts: unticked when the fronts were already trimmed
 - Extra from fronts: added to the last recorded front cut, or to Front Trim Y (PV 568) when there is none. The result must be between Y-1.24 and Y-1.14
+- Both sections of a piano share one front line. Once the other section's fronts are trimmed (`ProbeScripts.LockedFrontY`), the line is locked and the extra amount can't be entered
 
 **Process:**
 1. Reads the ProbeKeys results. Stops if there are none, or if G55 X/Y has changed since

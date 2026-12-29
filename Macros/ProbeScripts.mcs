@@ -3915,6 +3915,201 @@ function ProbeScripts.CheckProbePositions(inst)
     return true
 end
 
+local function calcAvg(vals)
+    if #vals == 0 then return 0 end
+    local sum = 0
+    for _, v in ipairs(vals) do sum = sum + v end
+    return sum / #vals
+end
+
+local function filterOutliers(vals, threshold)
+    if #vals < 3 then return vals, {} end
+    local med = medianOf(vals)
+    local good, bad = {}, {}
+    for _, v in ipairs(vals) do
+        if math.abs(v - med) > threshold then
+            table.insert(bad, v)
+        else
+            table.insert(good, v)
+        end
+    end
+    if #good < 2 then return vals, {} end  -- not enough clean points, don't filter
+    return good, bad
+end
+
+-- What a finished probe run left in its .csv and _Report.txt, or nil when it isn't finished.
+-- The heights and fronts come from the _Report.txt, because a trim changes them in the .csv.
+local function ReadProbeRun(filePrefix)
+    local reportFile = io.open(filePrefix .. "_Report.txt", "r")
+    if not reportFile then return nil end
+    local report = reportFile:read("*a")
+    reportFile:close()
+
+    local run = {keys = {}, shoulders = {}}
+    run.section, run.make, run.serial = report:match("===== ProbeKeys (%a+) %- (.-) S/N (.-) =====")
+    run.finished = report:match("%[(%d+%-%d+%-%d+ %d+:%d+):%d+%] ===== ProbeKeys %a+ Half Completed")
+    if not run.finished then return nil end
+
+    local keyByNumber = {}
+    for number, top in report:gmatch("Key (%d+) top: Z=(%-?[%d.]+)") do
+        local key = {pianoKey = tonumber(number), top = tonumber(top), left = {}, right = {}, fronts = {}}
+        table.insert(run.keys, key)
+        keyByNumber[number] = key
+    end
+    for number, front in report:gmatch("Key (%d+) front: Y=(%-?[%d.]+)") do
+        keyByNumber[number].front = tonumber(front)
+    end
+    if #run.keys == 0 then return nil end  -- probed before every top and front was recorded
+
+    for line in io.lines(filePrefix .. ".csv") do
+        local number, direction, x, y = line:match("^%d+,(%d+),(%d),([^,]+),([^,]+)")
+        if number then
+            local key = keyByNumber[number]
+            local point = {x = tonumber(x), y = tonumber(y)}
+            if direction == "1" then table.insert(key.left, point)
+            elseif direction == "2" then table.insert(key.right, point)
+            elseif direction == "3" then table.insert(key.fronts, {x = point.x, y = key.front})
+            elseif direction == "4" then table.insert(run.shoulders, point.y) end
+        end
+    end
+    return run
+end
+
+-- Widths of a key's left and right shoulder, and how many front readings on each side were
+-- left out for being too far from the others
+local function MeasureShoulders(key, exclusionLimit)
+    local function split(points)
+        local front, back = {}, {}
+        for _, point in ipairs(points) do table.insert(point.y < 0.5 and front or back, point.x) end
+        -- Only the front is filtered: the back varies because keys aren't square
+        local good, bad = filterOutliers(front, exclusionLimit)
+        return calcAvg(good), calcAvg(back), #bad
+    end
+    local leftFront, leftBack, leftBad = split(key.left)
+    local rightFront, rightBack, rightBad = split(key.right)
+    return leftBack - leftFront, rightFront - rightBack, leftBad, rightBad
+end
+
+-- Folder name of the other section of the same piano, and that section's name
+local function OtherSection(folder)
+    local other = folder:match("%a+$") == "Lower" and "Upper" or "Lower"
+    return (folder:gsub("%a+$", other)), other
+end
+
+-- Where a section's fronts were last trimmed since it was probed, or nil
+local function RecordedFrontY(folder)
+    local file = io.open(string.format("%s\\%s\\%s_Report.txt", SHOULDER_LOGS_DIR, folder, folder), "r")
+    if not file then return nil end
+    local report = file:read("*a")
+    file:close()
+    return tonumber(report:match(".*fronts cut to Y(%-[%d.]+)"))
+end
+
+-- Both sections of a piano share one front line. Returns the line the other section was
+-- trimmed to, which locks it for this one, or nil when the other section isn't trimmed yet.
+function ProbeScripts.LockedFrontY(folder)
+    return RecordedFrontY((OtherSection(folder)))
+end
+
+-- Checks a finished probe run against the limits in Keytop Settings and writes its
+-- _ValidationReport.txt. Returns nil when the run isn't finished.
+local function WriteProbeReport(inst, folder, filePrefix)
+    local run = ReadProbeRun(filePrefix)
+    if not run then return nil end
+
+    local problems, leftOut, details = {}, {}, {}
+
+    -- Slot check: each key's shoulders against the shape that belongs in its slot
+    for _, key in ipairs(run.keys) do
+        local leftStep, rightStep, leftBad, rightBad = MeasureShoulders(key, mc.mcCntlGetPoundVar(inst, 551))
+        table.insert(details, string.format("Key %d shoulder widths: left %.3f right %.3f", key.pianoKey, leftStep, rightStep))
+        if leftBad > 0 then table.insert(leftOut, string.format("Key %d: %d on the left side", key.pianoKey, leftBad)) end
+        if rightBad > 0 then table.insert(leftOut, string.format("Key %d: %d on the right side", key.pianoKey, rightBad)) end
+
+        local problem = ProbeScripts.CheckKeySlot(key.pianoKey, leftStep, rightStep)
+        if problem then table.insert(problems, problem) end
+    end
+
+    -- Height against the neighboring keys, and front against all keys
+    local misplaced = ProbeScripts.FindMisplacedKeys(run.keys, {
+        height = mc.mcCntlGetPoundVar(inst, 546),
+        front = mc.mcCntlGetPoundVar(inst, 547)
+    })
+    for _, problem in ipairs(misplaced) do table.insert(problems, problem) end
+
+    -- Turned keys, with the same angle search the shaping toolpath uses. Typical keys sit
+    -- around 0.2 degrees.
+    local angleLimit = mc.mcCntlGetPoundVar(inst, 548)
+    local largestAngle, largestKey = 0, nil
+    for _, key in ipairs(run.keys) do
+        local angle = ProbeScripts.OptimizeKeyAngle(key.left, key.right, key.fronts)
+        if math.abs(angle) > math.abs(largestAngle) then largestAngle, largestKey = angle, key.pianoKey end
+        if math.abs(angle) > angleLimit then
+            table.insert(problems, string.format("Key %d: turned %.1f degrees (not fully seated?)", key.pianoKey, math.abs(angle)))
+        end
+    end
+    if largestKey then
+        table.insert(details, string.format("Largest per-key angle: %.2f deg (key %d, limit %.2f)", largestAngle, largestKey, angleLimit))
+    end
+
+    -- Shoulder length, measured from where the fronts are after the trim
+    local frontTrimY = RecordedFrontY(folder) or ProbeScripts.LockedFrontY(folder) or mc.mcCntlGetPoundVar(inst, 568)
+    local trimmedFronts = {}
+    for _, key in ipairs(run.keys) do table.insert(trimmedFronts, math.max(key.front, frontTrimY)) end
+    local shoulderLength, info = ProbeScripts.CalcShoulderLength(run.shoulders, trimmedFronts)
+    if shoulderLength then
+        table.insert(details, string.format("Shoulder Length estimate: %.4f", shoulderLength))
+        if shoulderLength < 1.40 or shoulderLength > 2.00 then
+            table.insert(problems, string.format("Shoulder length %.4f\" is not between 1.40\" and 2.00\"", shoulderLength))
+        elseif info.method ~= "median" then
+            table.insert(problems, string.format("Shoulder length is from only %d reading(s)", info.n - info.dropped))
+        elseif info.dropped / info.n > 0.35 then
+            table.insert(problems, string.format("%d of %d shoulder readings look wrong (worn keys?)", info.dropped, info.n))
+        elseif info.cleanSpread > mc.mcCntlGetPoundVar(inst, 553) then
+            table.insert(problems, string.format("Shoulder readings vary by %.3f\"", info.cleanSpread))
+        end
+    end
+
+    -- The Key Cutting page shows the lines that start with "- "
+    local lines = {
+        "PROBE REPORT",
+        string.format("%s   Serial %s   %s half", run.make, run.serial, run.section),
+        "Probed " .. run.finished,
+        ""
+    }
+    if #problems == 0 then
+        table.insert(lines, "All keys look good.")
+    else
+        table.insert(lines, #problems == 1 and "1 THING TO CHECK" or #problems .. " THINGS TO CHECK")
+        for _, problem in ipairs(problems) do table.insert(lines, "- " .. problem) end
+    end
+    if shoulderLength then
+        table.insert(lines, "")
+        table.insert(lines, string.format("Shoulder length: %.4f\"", shoulderLength))
+    end
+    if #leftOut > 0 then
+        table.insert(lines, "")
+        table.insert(lines, "Side readings left out of the slot check (nothing to do):")
+        for _, note in ipairs(leftOut) do table.insert(lines, "  " .. note) end
+    end
+    local text = table.concat(lines, "\n")
+
+    local file = assert(io.open(filePrefix .. "_ValidationReport.txt", "w"))
+    file:write(text, "\n\nHeights are compared with the keys next to each key.\nThe limits are in Keytop Settings.\n")
+    file:close()
+
+    return {problems = problems, leftOut = leftOut, details = details, text = text, shoulderLength = shoulderLength}
+end
+
+-- Keytop Settings that change a probe report without probing again
+ProbeScripts.REPORT_SETTINGS = {546, 547, 548, 551, 553, 568}
+
+-- Writes a half's probe report again from its saved data, with the limits as they are now.
+-- Does nothing when the half has no finished probe run.
+function ProbeScripts.RemakeReport(folder)
+    WriteProbeReport(mc.mcGetInstance(), folder, string.format("%s\\%s\\%s", SHOULDER_LOGS_DIR, folder, folder))
+end
+
 -- M208 runs this once, before the trim. Everything after it uses that data.
 -- M219 runs it again after the trim (afterTrim = true), only to see what changed: it
 -- writes its own _AfterTrim files and leaves the main data alone.
@@ -4007,7 +4202,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local SIDE_PROBE_DEPTH = mc.mcCntlGetPoundVar(inst, 571)  -- the same for its sides
     local SHOULDER_PROBE_DEPTH = mc.mcCntlGetPoundVar(inst, 572)  -- the same for its shoulders
     local LINEARITY_THRESHOLD = mc.mcCntlGetPoundVar(inst, 552)  -- maximum deviation before adding extra probe points
-    local X_OUTLIER_THRESHOLD = mc.mcCntlGetPoundVar(inst, 551)  -- chip/outlier threshold for X edge validation
     local safeTraverseZ = 2.0  -- safe Z height in work coords
     local ID_HOLE_DEPTH_THRESHOLD = -0.05  -- halfway between 0 and -0.1
     local NUM_KEYS = 26  -- total white keys per section
@@ -4042,9 +4236,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local keyHalfName = nil
     local traverseHeight  -- calculated after Z probing
     local keys = {}  -- per key: pianoKey, top, front, and the depths to probe it at: frontZ, sideZ, shoulderZ
-    local keyValidation = {}  -- shoulder step data per key for placement validation
-    local xOutlierAdjustments = {}  -- keys with auto-excluded chip/outlier X measurements
-    local shoulderYBackValues = {}  -- back/shoulder Y readings, for shoulder length consistency check
 
     -- Files - set after key section is determined
     local pianoFolder = nil
@@ -4117,24 +4308,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         return centerX, centerY, diameterX, diameterY
     end
 
-    -- Validation helpers
-    local function calcAvg(vals)
-        if #vals == 0 then return 0 end
-        local sum = 0
-        for _, v in ipairs(vals) do sum = sum + v end
-        return sum / #vals
-    end
-
-    local function calcMedian(vals)
-        if #vals == 0 then return 0 end
-        local sorted = {}
-        for _, v in ipairs(vals) do table.insert(sorted, v) end
-        table.sort(sorted)
-        local n = #sorted
-        if n % 2 == 1 then return sorted[math.ceil(n / 2)] end
-        return (sorted[math.floor(n / 2)] + sorted[math.floor(n / 2) + 1]) / 2
-    end
-
     local function calcPercentile(vals, p)
         if #vals == 0 then return 0 end
         local sorted = {}
@@ -4145,21 +4318,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         local f = math.floor(k)
         local c = (f + 2 <= n) and (f + 2) or (f + 1)
         return sorted[f + 1] + (k - f) * (sorted[c] - sorted[f + 1])
-    end
-
-    local function filterOutliers(vals, threshold)
-        if #vals < 3 then return vals, {} end
-        local med = calcMedian(vals)
-        local good, bad = {}, {}
-        for _, v in ipairs(vals) do
-            if math.abs(v - med) > threshold then
-                table.insert(bad, v)
-            else
-                table.insert(good, v)
-            end
-        end
-        if #good < 2 then return vals, {} end  -- not enough clean points, don't filter
-        return good, bad
     end
 
     -- Helper to probe key side (X edges)
@@ -4710,7 +4868,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
 
     mc.mcCntlSetLastError(inst, "Probing X edges...")
     local accessibleShoulders = {}
-    local keyAnglePoints = {}  -- per key: left/right wall points, for the rotation check
 
     for keyIdx = 1, #TEST_KEYS do
         local pianoKey = TEST_KEYS[keyIdx][1]
@@ -4738,40 +4895,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
             table.insert(accessibleShoulders, rightShoulder)
         end
 
-        if leftData and rightData then
-            table.insert(keyAnglePoints, {pianoKey = pianoKey, left = leftData, right = rightData})
-        end
-
-        -- Accumulate shoulder step data for placement validation
-        if leftData and rightData then
-            local lf, lb, rf, rb = {}, {}, {}, {}
-            for _, pt in ipairs(leftData) do
-                if pt.y < 0.5 then table.insert(lf, pt.x) else table.insert(lb, pt.x) end
-            end
-            for _, pt in ipairs(rightData) do
-                if pt.y < 0.5 then table.insert(rf, pt.x) else table.insert(rb, pt.x) end
-            end
-
-            -- Only filter front groups: back variation from non-orthogonal key shape is expected
-            local lf_clean, lf_bad = filterOutliers(lf, X_OUTLIER_THRESHOLD)
-            local rf_clean, rf_bad = filterOutliers(rf, X_OUTLIER_THRESHOLD)
-
-            if #lf_bad > 0 then
-                table.insert(xOutlierAdjustments, string.format(
-                    "Key %d: %d on the left side", pianoKey, #lf_bad))
-            end
-            if #rf_bad > 0 then
-                table.insert(xOutlierAdjustments, string.format(
-                    "Key %d: %d on the right side", pianoKey, #rf_bad))
-            end
-
-            table.insert(keyValidation, {
-                pianoKey  = pianoKey,
-                leftStep  = calcAvg(lb) - calcAvg(lf_clean),
-                rightStep = calcAvg(rf_clean) - calcAvg(rb),
-            })
-        end
-
         mc.mcCntlSetLastError(inst, string.format("Probing key %d of %d...", keyIdx, #TEST_KEYS))
     end
 
@@ -4797,7 +4920,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
             -- Single tap -Y with calibration
             local yBack = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
             yBack = yBack - calibrationOffsets["-Y"]
-            table.insert(shoulderYBackValues, yBack)
 
             table.insert(shoulderData, {
                 enumKey = shoulder.enumKey,
@@ -4844,83 +4966,9 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
 
     -- ========== PLACEMENT VALIDATION ==========
 
-    local validationErrors = {}
-
-    -- Slot check: each key's shoulders against the shape that belongs in its slot
-    for _, kv in ipairs(keyValidation) do
-        writeReport(string.format("Key %d shoulder widths: left %.3f right %.3f", kv.pianoKey, kv.leftStep, kv.rightStep))
-        local problem = ProbeScripts.CheckKeySlot(kv.pianoKey, kv.leftStep, kv.rightStep)
-        if problem then table.insert(validationErrors, problem) end
-    end
-
-    -- Height against the neighboring keys, and front against all keys
-    local misplaced = ProbeScripts.FindMisplacedKeys(keys, {
-        height = mc.mcCntlGetPoundVar(inst, 546),
-        front = mc.mcCntlGetPoundVar(inst, 547)
-    })
-    for _, problem in ipairs(misplaced) do table.insert(validationErrors, problem) end
-
-    -- Per-key rotation check: the same angle search the Fusion add-in uses for
-    -- each Key<N>Angle parameter. Typical keys sit around 0.2 deg (95% under
-    -- 0.6 deg across past runs); past the limit the key is usually not seated
-    -- against the jig and needs a manual look before its parameters are used.
-    local KEY_ANGLE_LIMIT = mc.mcCntlGetPoundVar(inst, 548)  -- degrees
-    local frontsByKey = {}
-    for _, pt in ipairs(yFrontData) do
-        frontsByKey[pt.pianoKey] = frontsByKey[pt.pianoKey] or {}
-        table.insert(frontsByKey[pt.pianoKey], {x = pt.x, y = pt.y})
-    end
-    local maxKeyAngle, maxKeyAngleKey = 0, nil
-    for _, kp in ipairs(keyAnglePoints) do
-        local keyAngle = ProbeScripts.OptimizeKeyAngle(kp.left, kp.right, frontsByKey[kp.pianoKey] or {})
-        if math.abs(keyAngle) > math.abs(maxKeyAngle) then
-            maxKeyAngle, maxKeyAngleKey = keyAngle, kp.pianoKey
-        end
-        if math.abs(keyAngle) > KEY_ANGLE_LIMIT then
-            table.insert(validationErrors, string.format(
-                "Key %d: turned %.1f degrees (not fully seated?)", kp.pianoKey, math.abs(keyAngle)))
-        end
-    end
-    if maxKeyAngleKey then
-        writeReport(string.format("Largest per-key angle: %.2f deg (key %d, limit %.2f)", maxKeyAngle, maxKeyAngleKey, KEY_ANGLE_LIMIT))
-    end
-
-    -- ShoulderLength<Section> estimate -- same calculation the Fusion add-in uses
-    -- (ProbeScripts.CalcShoulderLength / shoulder_back_y in KeytopParametricUpdate.py).
-    local shoulderLengthEst = nil
-    local shoulderEstLabel = "insufficient data"
-
-    local shoulderInfo
-    -- Measured from where the fronts will be after the trim, like the other half's data
-    local frontTrimY = mc.mcCntlGetPoundVar(inst, 568)
-    local trimmedFronts = {}
-    for _, key in ipairs(keys) do table.insert(trimmedFronts, math.max(key.front, frontTrimY)) end
-    shoulderLengthEst, shoulderInfo = ProbeScripts.CalcShoulderLength(shoulderYBackValues, trimmedFronts)
-    if shoulderLengthEst then
-        shoulderEstLabel = string.format("%.4f\"  (%s of %d readings%s)", shoulderLengthEst,
-            shoulderInfo.method, shoulderInfo.n,
-            shoulderInfo.dropped > 0 and string.format(", %d outlier(s) removed", shoulderInfo.dropped) or "")
-
-        if shoulderLengthEst < 1.40 or shoulderLengthEst > 2.00 then
-            table.insert(validationErrors, string.format(
-                "Shoulder length %.4f\" is not between 1.40\" and 2.00\"", shoulderLengthEst))
-        elseif shoulderInfo.method ~= "median" then
-            table.insert(validationErrors, string.format(
-                "Shoulder length is from only %d reading(s)", shoulderInfo.n - shoulderInfo.dropped))
-        elseif shoulderInfo.dropped > 0 and (shoulderInfo.dropped / shoulderInfo.n) > 0.35 then
-            table.insert(validationErrors, string.format(
-                "%d of %d shoulder readings look wrong (worn keys?)", shoulderInfo.dropped, shoulderInfo.n))
-        elseif shoulderInfo.cleanSpread > mc.mcCntlGetPoundVar(inst, 553) then
-            table.insert(validationErrors, string.format(
-                "Shoulder readings vary by %.3f\"", shoulderInfo.cleanSpread))
-        end
-    end
-
-    -- Persist the shoulder estimate so it can be compared against the other
-    -- half, here and later on demand via the Shoulder Length Tool.
-    if shoulderLengthEst then
-        writeReport(string.format("Shoulder Length estimate: %.4f", shoulderLengthEst))
-    end
+    local check = WriteProbeReport(inst, pianoName, filePrefix)
+    for _, line in ipairs(check.details) do writeReport(line) end
+    local shoulderLengthEst = check.shoulderLength
 
     -- ========== CROSS-HALF SHOULDER LENGTH CHECK (informational only) ==========
     -- Upper and Lower sit in separate fixtures and are probed independently,
@@ -4948,50 +4996,20 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         end
     end
 
-    -- Report for the operator. The Key Cutting page shows the lines that start with "- ".
-    local reportLines = {
-        "PROBE REPORT",
-        string.format("%s   Serial %s   %s half", params.make, params.serial, keyHalfName),
-        os.date("%Y-%m-%d %H:%M"),
-        ""
-    }
-    if #validationErrors == 0 then
-        table.insert(reportLines, "All keys look good.")
-    else
-        table.insert(reportLines, #validationErrors == 1 and "1 THING TO CHECK" or #validationErrors .. " THINGS TO CHECK")
-        for _, problem in ipairs(validationErrors) do table.insert(reportLines, "- " .. problem) end
-    end
-    if shoulderLengthEst then
-        table.insert(reportLines, "")
-        table.insert(reportLines, string.format("Shoulder length: %.4f\"", shoulderLengthEst))
-    end
-    if #xOutlierAdjustments > 0 then
-        table.insert(reportLines, "")
-        table.insert(reportLines, "Side readings left out of the slot check (nothing to do):")
-        for _, note in ipairs(xOutlierAdjustments) do table.insert(reportLines, "  " .. note) end
-    end
-    local operatorReport = table.concat(reportLines, "\n")
-
-    local operatorReportFile = io.open(filePrefix .. "_ValidationReport.txt", "w")
-    if operatorReportFile then
-        operatorReportFile:write(operatorReport, "\n\nHeights are compared with the keys next to each key.\nThe limits are in Keytop Settings.\n")
-        operatorReportFile:close()
-    end
-
     -- ========== RESULTS ==========
     -- No Fusion trigger here: shaping files are built from the Generate
     -- Shaping Files screen, where both halves can share one shoulder/style.
 
     local readyToTrim = true
 
-    if #validationErrors > 0 and not afterTrim then
+    if #check.problems > 0 and not afterTrim then
         local result = wx.wxMessageBox(
-            operatorReport .. "\n\nYES = The keys are fine, allow trimming\nNO = Fix the keys, then run Probe again",
+            check.text .. "\n\nYES = The keys are fine, allow trimming\nNO = Fix the keys, then run Probe again",
             "Probe Report", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
         readyToTrim = result == wx.wxYES
         writeReport(readyToTrim and "Operator accepted the probe report" or "Operator will fix the keys and probe again")
-    elseif #validationErrors > 0 or #xOutlierAdjustments > 0 then
-        wx.wxMessageBox(operatorReport, "Probe Report", wx.wxOK + wx.wxICON_INFORMATION)
+    elseif #check.problems > 0 or #check.leftOut > 0 then
+        wx.wxMessageBox(check.text, "Probe Report", wx.wxOK + wx.wxICON_INFORMATION)
     end
 
     if readyToTrim then
@@ -5024,10 +5042,10 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     end
 
     writeReport("Probe data recorded -- use Generate File to build the shaping file")
-    local slStr = shoulderLengthEst and string.format("  |  ShoulderLength=%s", shoulderEstLabel) or ""
-    if #validationErrors > 0 then
+    local slStr = shoulderLengthEst and string.format("  |  ShoulderLength=%.4f\"", shoulderLengthEst) or ""
+    if #check.problems > 0 then
         mc.mcCntlSetLastError(inst, string.format("ProbeKeys complete - data recorded (%d warning(s)); use Generate File%s",
-            #validationErrors, slStr))
+            #check.problems, slStr))
     else
         mc.mcCntlSetLastError(inst, string.format("ProbeKeys complete - data recorded; use Generate File%s", slStr))
     end
@@ -5208,8 +5226,20 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local report = reportFile:read("*a")
     reportFile:close()
     local alreadyTrimmed = report:find("Initial Trim Started", 1, true) ~= nil
-    local lastFrontY = tonumber(report:match(".*fronts cut to Y(%-[%d.]+)"))
-    local startFrontY = lastFrontY or mc.mcCntlGetPoundVar(inst, 568)
+
+    -- The first section of a piano to be trimmed sets the front line for both
+    local lastFrontY = RecordedFrontY(setup.piano)
+    local lockedFrontY = ProbeScripts.LockedFrontY(setup.piano)
+    local startFrontY = lastFrontY or lockedFrontY or mc.mcCntlGetPoundVar(inst, 568)
+    local _, otherSection = OtherSection(setup.piano)
+    local frontText
+    if lockedFrontY then
+        startFrontY = math.max(startFrontY, lockedFrontY)
+        frontText = string.format("Fronts: LOCKED at Y%.4f, because the %s section\nof this piano is already trimmed.", startFrontY, otherSection)
+    else
+        frontText = string.format("Fronts: %s Y%.4f.\n\nWARNING: Changing the front line affects BOTH sections\nof this piano. After this trim it is locked for the\n%s section.",
+            lastFrontY and "last cut to" or "will be cut to", startFrontY, otherSection)
+    end
     local baseHeight, lowestZ, highestZ = ProbeScripts.TopHeightForTrim(csvPath)
 
     mc.mcCntlGcodeExecuteWait(inst, "G55")
@@ -5218,10 +5248,9 @@ function ProbeScripts.InitialKeytopTrim(inst)
 
     local fields = {
         {type = "instructions",
-         text = string.format("%s\n\nTops: measured from %.4f, the 75th percentile height.\nHighest key %.4f, lowest key %.4f.\n\nFronts: %s Y%.4f.",
+         text = string.format("%s\n\nTops: measured from %.4f, the 75th percentile height.\nHighest key %.4f, lowest key %.4f.\n\n%s",
              alreadyTrimmed and "These keys have already been trimmed." or "These keys have not been trimmed yet.",
-             baseHeight, highestZ, lowestZ,
-             lastFrontY and "last cut to" or "will be cut to", startFrontY)},
+             baseHeight, highestZ, lowestZ, frontText)},
         {type = "number", key = "topRemoval", label = "Remove from tops (inches)",
          default = alreadyTrimmed and 0.010 or mc.mcCntlGetPoundVar(inst, 544), persist = false, min = 0, max = 0.25,
          validateMsg = "Must be between 0-0.25"},
@@ -5230,17 +5259,20 @@ function ProbeScripts.InitialKeytopTrim(inst)
          tooltip = "Loads the touch probe and measures every key top again. The removal is then measured from the new heights."},
         {type = "checkbox", key = "trimFronts", label = "Trim the fronts",
          default = lastFrontY and 0 or 1, persist = false,
-         tooltip = "Untick to trim only the tops. The fronts are always trimmed when an extra amount is entered below."},
-        {type = "number", key = "extraFront", label = "Extra from fronts (inches)",
-         default = 0, persist = false, min = 0, max = 0.1,
-         validateMsg = "Must be between 0-0.1"}
+         tooltip = "Untick to trim only the tops. The fronts are always trimmed when an extra amount is entered."}
     }
+    if not lockedFrontY then
+        table.insert(fields, {type = "number", key = "extraFront", label = "Extra from fronts (inches)",
+            default = 0, persist = false, min = 0, max = 0.1,
+            validateMsg = "Must be between 0-0.1"})
+    end
 
     local params = ProbeScripts.ShowDialog(inst, "Trim Old Keytops", fields, "InitialTrim", {width = 360})
     if not params then return end
 
-    local trimFronts = params.trimFronts or params.extraFront > 0
-    local frontTrimY = startFrontY + params.extraFront
+    local extraFront = params.extraFront or 0
+    local trimFronts = params.trimFronts or extraFront > 0
+    local frontTrimY = startFrontY + extraFront
     if trimFronts and (frontTrimY < FRONT_TRIM_MIN or frontTrimY > FRONT_TRIM_MAX) then
         wx.wxMessageBox(string.format("The fronts would be cut to Y%.4f.\n\nIt must be between Y%.4f and Y%.4f. Enter less extra, or change Front Trim Y in Keytop Settings.",
             frontTrimY, FRONT_TRIM_MIN, FRONT_TRIM_MAX), "Front Trim", wx.wxOK + wx.wxICON_ERROR)
