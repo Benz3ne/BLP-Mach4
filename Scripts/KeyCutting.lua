@@ -410,6 +410,7 @@ function KeyCutting.Panel(parent)
     local cursorX, cursorY = -1, -1
     local lastFileCheck, seenActivity, seenFiles = 0, 0, {}
     local madeFrom, toolpathProblems = {}, {}   -- by half: the data the toolpath was last made from
+    local reportMadeFrom = {}               -- by half: the data and limits its probe report was last made from
     local trimFolder = nil                  -- the half that can be trimmed now
     local sx, sy = 1, 1
 
@@ -539,6 +540,12 @@ function KeyCutting.Panel(parent)
         return changed
     end
 
+    local function settingValues(vars)
+        local values = ""
+        for _, var in ipairs(vars) do values = values .. " " .. mc.mcCntlGetPoundVar(inst, var) end
+        return values
+    end
+
     -- Makes the toolpath of each trimmed half, or the preview of one that isn't trimmed yet, again when
     -- anything it depends on has changed. A half that has been shaped keeps the file it was cut with.
     -- Returns true if one was made.
@@ -548,10 +555,7 @@ function KeyCutting.Panel(parent)
             if half.isPreview or (half.probedTime and half.trimTime and not half.shapedTime) then
                 local other = halves[name == "Lower" and "Upper" or "Lower"]
                 local source = string.format("%s %s %s %s %s", half.folder, half.csvTime, half.trimTime,
-                    other.csvTime, other.shapedTime)
-                for _, var in ipairs(TOOLPATH_SETTINGS) do
-                    source = source .. " " .. mc.mcCntlGetPoundVar(inst, var)
-                end
+                    other.csvTime, other.shapedTime) .. settingValues(TOOLPATH_SETTINGS)
                 if source ~= madeFrom[name] then
                     madeFrom[name] = source
                     toolpathProblems[half.folder] = KeyJob.makeToolpath(half.folder, half.isPreview)
@@ -561,6 +565,25 @@ function KeyCutting.Panel(parent)
             end
         end
         if made then seenActivity = os.time() end       -- not something the machine did, so don't follow it
+        return made and loadChangedHalves()
+    end
+
+    -- Makes the probe report of each half that isn't trimmed yet again when its data or the limits in
+    -- Keytop Settings have changed. The trim changes the data, so a trimmed half keeps its report.
+    -- Returns true if one was made.
+    local function updateReports()
+        local made = false
+        for name, half in pairs(halves) do
+            if half.probedTime and not half.trimTime then
+                local source = half.folder .. " " .. half.csvTime .. settingValues(ProbeScripts.REPORT_SETTINGS)
+                if source ~= reportMadeFrom[name] then
+                    reportMadeFrom[name] = source
+                    ProbeScripts.RemakeReport(half.folder)
+                    seenFiles[name] = nil
+                    made = true
+                end
+            end
+        end
         return made and loadChangedHalves()
     end
 
@@ -929,7 +952,10 @@ function KeyCutting.Panel(parent)
         if os.time() - lastFileCheck >= FILE_CHECK_SECONDS then
             lastFileCheck = os.time()
             filesChanged = checkFiles()
-            if mc.mcCntlGetState(inst) == 0 then filesChanged = updateToolpaths() or filesChanged end
+            if mc.mcCntlGetState(inst) == 0 then
+                local remadeReports, remadeToolpaths = updateReports(), updateToolpaths()
+                filesChanged = filesChanged or remadeReports or remadeToolpaths
+            end
         end
         local machineChanged = checkMachine()
         if filesChanged or machineChanged then redraw() end

@@ -181,6 +181,7 @@ local function readSession(folder)
     session.trimTime = timeOf("Initial Trim Started")
     session.shapedTime = timeOf("Final Shaping Started")
     session.frontTrimY = tonumber(lastMatch(session.text, "fronts cut to Y(%-[%d.]+)"))
+    session.lockedFrontY = ProbeScripts.LockedFrontY(folder)
     return session
 end
 
@@ -200,9 +201,10 @@ end
 
 -- ---------- Making the toolpath ----------
 
--- Where a half's fronts were trimmed, or will be when no front trim is recorded yet
+-- Where a half's fronts were trimmed, or will be when no front trim is recorded yet. Both halves
+-- of a piano are trimmed to the same line, so the half that is trimmed first sets it.
 local function frontTrimY(session)
-    return session.frontTrimY or mc.mcCntlGetPoundVar(inst, FRONT_TRIM_VAR)
+    return session.frontTrimY or session.lockedFrontY or mc.mcCntlGetPoundVar(inst, FRONT_TRIM_VAR)
 end
 
 -- The shoulder length, front corner radius and front trim Y a half's .tap was made with. Files
