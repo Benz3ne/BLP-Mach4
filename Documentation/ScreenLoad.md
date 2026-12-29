@@ -509,7 +509,7 @@ UIStates = {
 ---
 
 #### `KEYTOP_SETTINGS` Table
-**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Machine Settings. On STM1325_Production.set, both settings buttons go through `OpenWithPassword()`, which asks for a password first.
+**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Machine Settings. On STM1325_Production.set, both settings buttons go through `OpenWithPassword()`, which asks for a password first. That screen also turns dust auto and boot auto on when it loads and each time the machine is enabled. Its Pause button is a feed hold; `CycleStart()` resumes it.
 
 **Sections:**
 - Fixture (left bore): PV 540-541

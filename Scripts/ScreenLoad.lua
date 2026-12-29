@@ -1234,9 +1234,9 @@ function CycleStart()
         local tabG_Mditwo = scr.GetProperty("nbGCodeMDI2", "Current Tab") or ""
         local state = mc.mcCntlGetState(inst)
 
-        -- Skip all checks if already running (e.g., single block mode)
-        -- States 100-199 = File Run (including 113 = single block hold)
-        if state >= 100 and state < 200 then
+        -- Skip all checks if already running (e.g., paused or single block mode)
+        -- States 100-199 = File Run, 200-299 = MDI Run (probing, tool changes)
+        if state >= 100 and state < 300 then
             mc.mcCntlCycleStart(inst)
             return
         end
@@ -1416,9 +1416,7 @@ function CycleStart()
 
         -- Tab numbers already parsed earlier for work offset check
 
-        if state == mc.MC_STATE_MRUN_MACROH then
-            mc.mcCntlCycleStart(inst)
-        elseif tabNum == 0 and tabG_MdioneNum == 1 then
+        if tabNum == 0 and tabG_MdioneNum == 1 then
             scr.ExecMdi('mdi1')
         elseif tabNum == 5 and tabG_MditwoNum == 1 then
             scr.ExecMdi('mdi2')
@@ -2793,6 +2791,12 @@ UIStates = {
         end,
         states = {on = {bg = "#00FF00"},
                   off = {bg = "#4B4B4B"}}
+    },
+
+    btnPause = {
+        check = {signal = mc.OSIG_FEEDHOLD},
+        states = {on = {bg = "#FFFF00", fg = "#000000", label = "PAUSED"},
+                  off = {bg = "#C0C0C0", fg = "#000000", label = "Pause"}}
     },
 
     btnToggleSpindle = {
