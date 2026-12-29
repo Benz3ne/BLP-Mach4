@@ -54,12 +54,7 @@ local STEPS = {
 
 -- Pound variables set in the Keytop Settings window (ScreenLoad.lua)
 local LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR = 542, 543
-local FINISHES = {      -- how far the edges are taken down
-    {name = "Light",  edgeChamferVar = 560, lipFilletVar = 561},
-    {name = "Medium", edgeChamferVar = 562, lipFilletVar = 563},
-    {name = "Heavy",  edgeChamferVar = 564, lipFilletVar = 565},
-}
-local USUAL_FINISH = 2
+local EDGE_CHAMFER_VAR, LIP_FILLET_VAR = 566, 567
 
 local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
@@ -519,7 +514,7 @@ local function sharedShoulder(half)
     return (mine.junction + other.junction) / 2, note
 end
 
--- Asks for the finish, then writes the half's shaping file. Nothing moves.
+-- Shows what it will use, then writes the half's shaping file. Nothing moves.
 local function makeToolpath(parent, half)
     local missing = {}
     for _, key in ipairs(half.keys) do
@@ -536,7 +531,9 @@ local function makeToolpath(parent, half)
     local job = {half = half.name, keys = half.keys, shoulderLength = shoulder,
         keyHeight = half.keyHeight,
         lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
-        highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR)}
+        highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
+        edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
+        lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR)}
 
     local problems = KeyToolpaths.problems(job)
     if #problems > 0 then
@@ -545,41 +542,31 @@ local function makeToolpath(parent, half)
         return
     end
 
-    local choices = {}
-    for i, finish in ipairs(FINISHES) do
-        choices[i] = string.format("%s:  edge chamfer %.4f\",  front corners %.3f\"", finish.name,
-            mc.mcCntlGetPoundVar(inst, finish.edgeChamferVar), mc.mcCntlGetPoundVar(inst, finish.lipFilletVar))
+    problems = KeyToolpaths.finishProblems(job)
+    if #problems > 0 then
+        say(parent, "No toolpath was made:\n\n" .. table.concat(problems, "\n") ..
+            "\n\nChange the finish in Keytop Settings.", wx.wxICON_ERROR)
+        return
     end
+
     local warning = ""
     if half.shapedTime then warning = "CAREFUL: this half has already been shaped once.\n\n" end
     if not half.trimTime then
         warning = warning .. "CAREFUL: no trim is recorded since these keys were probed. Continue only if " ..
             "they were already trimmed then. Otherwise the key height below is too high.\n\n"
     end
-    local dialog = wx.wxSingleChoiceDialog(parent, string.format(
-        "%s%s\n\nKey height %.4f\"    Shoulder %.4f\"\n%s\n\nChoose the finish:",
-        warning, half.folder, job.keyHeight, shoulder, shoulderNote), "Make toolpath", choices)
-    dialog:SetSelection(USUAL_FINISH - 1)
-    local answer, chosen = dialog:ShowModal(), dialog:GetSelection()
-    dialog:Destroy()
-    if answer ~= wx.wxID_OK then return end
-
-    local finish = FINISHES[chosen + 1]
-    job.edgeChamfer = mc.mcCntlGetPoundVar(inst, finish.edgeChamferVar)
-    job.lipFillet = mc.mcCntlGetPoundVar(inst, finish.lipFilletVar)
-    problems = KeyToolpaths.finishProblems(job)
-    if #problems > 0 then
-        say(parent, "No toolpath was made:\n\n" .. table.concat(problems, "\n") ..
-            "\n\nChange the " .. finish.name .. " finish in Keytop Settings.", wx.wxICON_ERROR)
-        return
-    end
+    local answer = wx.wxMessageBox(string.format(
+        "%s%s\n\nKey height %.4f\"    Shoulder %.4f\"\n%s\n\nEdge chamfer %.4f\"    Front corners %.3f\"",
+        warning, half.folder, job.keyHeight, shoulder, shoulderNote, job.edgeChamfer, job.lipFillet),
+        "Make toolpath", wx.wxOK + wx.wxCANCEL, parent)
+    if answer ~= wx.wxOK then return end
 
     local gcode = KeyToolpaths.build(job)
     local file = assert(io.open(base .. ".tap", "w"))
     file:write(gcode)
     file:close()
-    mc.mcCntlSetLastError(inst, string.format("Toolpath made for %s: %s, shoulder %.4f",
-        half.folder, finish.name, shoulder))
+    mc.mcCntlSetLastError(inst, string.format("Toolpath made for %s: shoulder %.4f",
+        half.folder, shoulder))
 end
 
 
