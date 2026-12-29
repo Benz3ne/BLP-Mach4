@@ -514,6 +514,7 @@ UIStates = {
 **Sections:**
 - Fixture (left bore): PV 540-541
 - Trim (usual removal depth, front trim Y): PVs 544 and 568. Trim shifts Initial Trim Front.tap to the front trim Y (-1.24 to -1.14) and records it in the probe data. The shaping toolpath's front cuts move with it; the shoulder cut stays on the wood shoulder, because shoulder lengths are measured from the trimmed front.
+- Where Probe Keys touches (top touch Y -1.00 to 0.30, front, side and shoulder depths 0.05 to 0.20 below each key's own top): PV 569-572. Probe Keys and Shape refuse to start outside these ranges.
 - Key placement limits for Probe Keys: PV 546-548
 - Side and shoulder reading limits for Probe Keys: PV 551-554
 - Key height limits for Make: PV 542-543

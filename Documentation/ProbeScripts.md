@@ -617,7 +617,7 @@ Probes a tool holder to measure and save pocket position.
 - Top and front of every key
 - One report at the end: keys higher or lower than their neighbors, too far forward or back, or turned (limits are PV 546-548 in Keytop Settings)
 - Slot check in the same report: each key's shoulders against the shape that belongs in its slot. Keys with the same shape (such as C and F, or B and E) can't be told apart
-- Sides, front and shoulders are probed 0.15" below that key's own top
+- The front (PV 570), sides (PV 571) and shoulders (PV 572) are probed at their own depths below that key's own top. All start at 0.15". PV 569 is the Y of the top touch
 - X edge probing at 6 Y positions with linearity analysis
 - Extra probe points when linearity threshold exceeded
 - Shoulder accessibility detection and probing

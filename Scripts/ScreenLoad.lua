@@ -3160,6 +3160,19 @@ KEYTOP_SETTINGS = {
         }
     },
     {
+        title = "Probe Keys: Where It Touches",
+        settings = {
+            {var = 569, label = "Top Touch Y (G55)", unit = "in", default = 0,
+             tooltip = "Where along each key its top is touched (-1.0000 to 0.3000). A lower number is closer to the front.\nShape checks the glued keytops at the same place."},
+            {var = 570, label = "Front Probe Depth", unit = "in", default = 0.15,
+             tooltip = "How far below its own measured top each key's front is touched (0.0500 to 0.2000)."},
+            {var = 571, label = "Side Probe Depth", unit = "in", default = 0.15,
+             tooltip = "How far below its own measured top each key's left and right sides are touched (0.0500 to 0.2000)."},
+            {var = 572, label = "Shoulder Probe Depth", unit = "in", default = 0.15,
+             tooltip = "How far below its own measured top each key's shoulders are touched (0.0500 to 0.2000)."}
+        }
+    },
+    {
         title = "Probe Keys: Key Placement Limits",
         settings = {
             {var = 546, label = "Height Difference", unit = "in", default = 0.025,

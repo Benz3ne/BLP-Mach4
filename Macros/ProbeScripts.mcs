@@ -3878,10 +3878,32 @@ end
 -- Probes the keyset and records it (CSV + report) only. Shaping files are
 -- generated separately, from Generate File, once both halves are probed and a
 -- shared shoulder length/style has been chosen.
+-- Checked before the probe moves, so a typing mistake in Keytop Settings can't send it off the key or into the fixture
+local PROBE_POSITION_LIMITS = {
+    {var = 569, label = "Top Touch Y", min = -1.00, max = 0.30},
+    {var = 570, label = "Front Probe Depth", min = 0.05, max = 0.20},
+    {var = 571, label = "Side Probe Depth", min = 0.05, max = 0.20},
+    {var = 572, label = "Shoulder Probe Depth", min = 0.05, max = 0.20}
+}
+
+function ProbeScripts.CheckProbePositions(inst)
+    for _, limit in ipairs(PROBE_POSITION_LIMITS) do
+        local value = mc.mcCntlGetPoundVar(inst, limit.var)
+        if value < limit.min or value > limit.max then
+            wx.wxMessageBox(string.format("%s in Keytop Settings is %.4f.\n\nIt must be between %.4f and %.4f.",
+                limit.label, value, limit.min, limit.max), limit.label, wx.wxOK + wx.wxICON_ERROR)
+            return false
+        end
+    end
+    return true
+end
+
 -- M208 runs this once, before the trim. Everything after it uses that data.
 -- M219 runs it again after the trim (afterTrim = true), only to see what changed: it
 -- writes its own _AfterTrim files and leaves the main data alone.
 function ProbeScripts.ProbeKeys(inst, afterTrim)
+    if not ProbeScripts.CheckProbePositions(inst) then return end
+
     -- Check probe deployment
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
     ProbeScripts.PauseCount = 0
@@ -3963,7 +3985,10 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local KEY_SPACING = 1.7  -- inches between white keys
     local FIRST_KEY_X = 1.75  -- X position of first key center
     local BORE_SEPARATION = 46.0  -- inches between calibration bores
-    local PROBE_DROP_DEPTH = 0.15  -- how far below its own top each key's sides, front and shoulders are probed
+    local TOP_PROBE_Y = mc.mcCntlGetPoundVar(inst, 569)  -- where each key's top is touched
+    local FRONT_PROBE_DEPTH = mc.mcCntlGetPoundVar(inst, 570)  -- how far below its own top each key's front is probed
+    local SIDE_PROBE_DEPTH = mc.mcCntlGetPoundVar(inst, 571)  -- the same for its sides
+    local SHOULDER_PROBE_DEPTH = mc.mcCntlGetPoundVar(inst, 572)  -- the same for its shoulders
     local LINEARITY_THRESHOLD = mc.mcCntlGetPoundVar(inst, 552)  -- maximum deviation before adding extra probe points
     local X_OUTLIER_THRESHOLD = mc.mcCntlGetPoundVar(inst, 551)  -- chip/outlier threshold for X edge validation
     local safeTraverseZ = 2.0  -- safe Z height in work coords
@@ -3999,7 +4024,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local TEST_KEYS = nil
     local keyHalfName = nil
     local traverseHeight  -- calculated after Z probing
-    local keys = {}  -- per key: pianoKey, top, front, probeZ (depth for its sides, front and shoulders)
+    local keys = {}  -- per key: pianoKey, top, front, and the depths to probe it at: frontZ, sideZ, shoulderZ
     local keyValidation = {}  -- shoulder step data per key for placement validation
     local xOutlierAdjustments = {}  -- keys with auto-excluded chip/outlier X measurements
     local shoulderYBackValues = {}  -- back/shoulder Y readings, for shoulder length consistency check
@@ -4125,7 +4150,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         local keyInfo = TEST_KEYS[keyIndex]
         local pianoKey = keyInfo[1]
         local enumKey = keyInfo[2]
-        local probeZ = keys[keyIndex].probeZ
+        local probeZ = keys[keyIndex].sideZ
         local results = {}
 
         local XTolerance = 0.005
@@ -4255,7 +4280,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
                 accessible = true,
                 xPosition = xMidpoint,
                 yPosition = Y_POSITIONS[4],
-                probeZ = probeZ,
+                probeZ = keys[keyIndex].shoulderZ,
                 enumKey = enumKey,
                 pianoKey = pianoKey,
                 clearance = minDiff
@@ -4464,7 +4489,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     local SHOULDER_WIDTH_THRESHOLD = 0.1
 
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
-    if not ProbeScripts.ProtectedMove(inst, "work", KEY_26_X, 0, nil, 300) then return false end
+    if not ProbeScripts.ProtectedMove(inst, "work", KEY_26_X, TOP_PROBE_Y, nil, 300) then return false end
 
     -- Probe key surface
     local keyZ = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
@@ -4475,7 +4500,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     if not ProbeScripts.ProtectedMove(inst, "work", probeStartX, FRONT_Y, nil, 200) then return false end
 
     -- Drop to probe height
-    local detectProbeZ = keyZ - PROBE_DROP_DEPTH
+    local detectProbeZ = keyZ - SIDE_PROBE_DEPTH
     if not ProbeScripts.ProtectedMove(inst, "work", nil, nil, detectProbeZ) then return false end
 
     -- Probe +X to find left edge at front
@@ -4539,7 +4564,8 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     writeReport(string.format("Left bore center: X%.4f Y%.4f  (diameter X%.4f Y%.4f)",
         leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY))
     writeReport(string.format("Bore alignment angle: %.4f degrees", angleDegrees))
-    writeReport(string.format("Probe Drop Depth: %.4f", PROBE_DROP_DEPTH))
+    writeReport(string.format("Top Touch Y: %.4f  Probe depths: front %.4f, side %.4f, shoulder %.4f",
+        TOP_PROBE_Y, FRONT_PROBE_DEPTH, SIDE_PROBE_DEPTH, SHOULDER_PROBE_DEPTH))
     writeReport(string.format("Linearity Threshold: %.4f", LINEARITY_THRESHOLD))
     writeReport(string.format("Single Tap Feedrate: %.1f IPM", SINGLE_TAP_FEEDRATE))
     writeReport(string.format("CSV output file: %s", csvPath))
@@ -4563,14 +4589,20 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         local pianoKey = TEST_KEYS[keyIndex][1]
         local enumKey = TEST_KEYS[keyIndex][2]
 
-        if not ProbeScripts.ProtectedMove(inst, "work", keyX, 0, nil, 300) then
+        if not ProbeScripts.ProtectedMove(inst, "work", keyX, TOP_PROBE_Y, nil, 300) then
             reportFile:close()
             return false
         end
         local zHeight = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
         zHeight = zHeight - calibrationOffsets["-Z"]
 
-        keys[keyIndex] = {pianoKey = pianoKey, top = zHeight, probeZ = zHeight - PROBE_DROP_DEPTH}
+        keys[keyIndex] = {
+            pianoKey = pianoKey,
+            top = zHeight,
+            frontZ = zHeight - FRONT_PROBE_DEPTH,
+            sideZ = zHeight - SIDE_PROBE_DEPTH,
+            shoulderZ = zHeight - SHOULDER_PROBE_DEPTH
+        }
         table.insert(topHeights, zHeight)
 
         table.insert(zProbeData, {
@@ -4578,7 +4610,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
             pianoKey = pianoKey,
             direction = 5,
             x = keyX,
-            y = 0,
+            y = TOP_PROBE_Y,
             z = zHeight,
             timestamp = os.date("%Y-%m-%d %H:%M:%S")
         })
@@ -4625,7 +4657,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         local key = keys[keyIndex]
 
         -- Move straight to this key's own depth, staying in front of the keys
-        if not ProbeScripts.ProtectedMove(inst, "work", keyX, nil, key.probeZ, 300) then
+        if not ProbeScripts.ProtectedMove(inst, "work", keyX, nil, key.frontZ, 300) then
             reportFile:close()
             return false
         end
@@ -4641,7 +4673,7 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
             direction = 3,
             x = keyX,
             y = yFront,
-            z = key.probeZ,
+            z = key.frontZ,
             timestamp = os.date("%Y-%m-%d %H:%M:%S")
         })
 
@@ -5374,6 +5406,8 @@ end
 
 
 function ProbeScripts.FinalKeytopShaping(inst)
+    if not ProbeScripts.CheckProbePositions(inst) then return end
+
     -- Check probe deployment first
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
 
@@ -5739,7 +5773,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- offset (calibrationOffsets["-Z"]) meaningful to apply to a single-tap reading.
     local KEYTOP_MATERIAL_THICKNESS = 0.07  -- new keytop material thickness; not expected to change
     local Z_VALIDATION_TOLERANCE = mc.mcCntlGetPoundVar(inst, 555)  -- accounts for glue line thickness
-    local KEY_PROBE_Y = 0  -- same Y used for Z-height probing in ProbeKeys/InitialKeytopTrim
+    local KEY_PROBE_Y = mc.mcCntlGetPoundVar(inst, 569)  -- same Y used for Z-height probing in ProbeKeys
     local Z_VALIDATION_KEY_INTERVAL = 6  -- keys 1, 7, 13, 19, 25 -- same sampling as InitialKeytopTrim
     -- Probed furthest +X key first, working back toward -X -- the machine is
     -- still out near the right bore (high X) from the G68 alignment step just
