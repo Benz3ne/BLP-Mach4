@@ -3192,19 +3192,11 @@ KEYTOP_SETTINGS = {
         }
     },
     {
-        title = "Make Toolpath: Finish Presets",
+        title = "Make Toolpath: Finish",
         settings = {
-            {var = 560, label = "Light Edge Chamfer", unit = "in", default = 0.0075,
+            {var = 566, label = "Edge Chamfer", unit = "in", default = 0.0135,
              tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
-            {var = 561, label = "Light Front Corners", unit = "in", default = 0.050,
-             tooltip = "Radius of the two front corners (0.020 to 0.150)."},
-            {var = 562, label = "Medium Edge Chamfer", unit = "in", default = 0.0135,
-             tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
-            {var = 563, label = "Medium Front Corners", unit = "in", default = 0.085,
-             tooltip = "Radius of the two front corners (0.020 to 0.150)."},
-            {var = 564, label = "Heavy Edge Chamfer", unit = "in", default = 0.0175,
-             tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
-            {var = 565, label = "Heavy Front Corners", unit = "in", default = 0.110,
+            {var = 567, label = "Front Corners", unit = "in", default = 0.085,
              tooltip = "Radius of the two front corners (0.020 to 0.150)."}
         }
     }
@@ -3215,7 +3207,8 @@ local function LoadSettings(sections)
     for _, section in ipairs(sections) do
         -- Then loop through settings within each section
         for _, setting in ipairs(section.settings) do
-            local value = mc.mcProfileGetDouble(inst, "SystemSettings", "PV" .. setting.var, setting.default or 0)
+            -- Read as text: mcProfileGetDouble turned defaults such as 0.0135 into 0
+            local value = tonumber((mc.mcProfileGetString(inst, "SystemSettings", "PV" .. setting.var, tostring(setting.default or 0))))
             mc.mcCntlSetPoundVar(inst, setting.var, value)
         end
     end

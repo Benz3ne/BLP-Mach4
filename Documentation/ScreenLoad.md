@@ -516,7 +516,7 @@ UIStates = {
 - Trim (usual removal depth): PV 544
 - Key placement limits for Probe Keys: PV 546-549
 - Key height limits for Make: PV 542-543
-- Finish presets for Make: PV 560-565
+- Finish for Make: PV 566-567
 
 ---
 
