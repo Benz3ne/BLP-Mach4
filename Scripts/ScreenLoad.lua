@@ -3174,7 +3174,7 @@ KEYTOP_SETTINGS = {
             {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
              tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."},
             {var = 568, label = "Front Trim Y (G55)", unit = "in", default = -1.1893,
-             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe shaping toolpath's front cuts move with it. Don't change it between a piano's trim and its shaping."}
+             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe shaping toolpath's front cuts move with it. A half that is already trimmed keeps its own line."}
         }
     },
     {
