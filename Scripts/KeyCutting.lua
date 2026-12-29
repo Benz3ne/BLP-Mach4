@@ -5,7 +5,7 @@
 -- Runs in the Lua Panel "luaKeyCutting" on the Key Cutting tab of STM1325.set.
 -- Lua Panels can't see ScreenLoad.lua's functions, so this file stands alone.
 --
--- Pre-probe, Trim, Probe, Shape and Set G55 run macros (M219, M210, M208, M211, M218).
+-- Probe, Trim, Check, Shape and Set G55 run macros (M208, M210, M219, M211, M218).
 -- Make works out the toolpaths here with KeyToolpaths.lua and writes the half's .tap file.
 -- View toolpath in 3D opens ToolpathView.lua in its own window.
 
@@ -13,7 +13,7 @@ local KeyCutting = {}
 
 local ROOT = "C:\\Mach4Hobby\\Profiles\\BLP\\"
 local LOGS = ROOT .. "Logs\\"
-local PRE_PROBE_FILE = ROOT .. "Temp\\PreProbe.txt"   -- exists while the pre-probe can be used
+local TRIM_SETUP_FILE = ROOT .. "Temp\\TrimSetup.txt"  -- names the half that can be trimmed now
 local NEW_PIANO = "New piano"                      -- picker entry that shows a blank job
 
 dofile(ROOT .. "Macros\\ProbeScripts.mcs")          -- shared angle and shoulder math
@@ -45,9 +45,9 @@ local CHECK_TOOL_RADIUS = 0.114
 local CHECK_LIMIT = 0.003
 
 local STEPS = {
-    {title = "Pre-probe keytops", button = "Pre-probe", macro = "M219"},
-    {title = "Trim old keytops", button = "Trim",  macro = "M210"},
     {title = "Probe keys",       button = "Probe", macro = "M208"},
+    {title = "Trim old keytops", button = "Trim",  macro = "M210"},
+    {title = "Check after trim", button = "Check", macro = "M219"},
     {title = "Make toolpath",    button = "Make"},
     {title = "Shape keytops",    button = "Shape", macro = "M211"},
 }
@@ -317,10 +317,10 @@ local function cachedSize(number, points)
     return sizeCache[id]
 end
 
--- State of the toolpath file: none, old or ready
+-- State of the toolpath file: none, old or ready. Probing and trimming both change the key data.
 local function toolpathState(half)
     if not half.tapTime then return "none" end
-    if half.probedTime and half.tapTime < half.probedTime then return "old" end
+    if half.tapTime < math.max(half.probedTime or 0, half.csvTime or 0) then return "old" end
     return "ready"
 end
 
@@ -348,9 +348,18 @@ local function readHalf(piano, name)
     local probedStamp = session:match("%[([%d%-: ]+)%] ===== ProbeKeys %a+ Half Completed")
     half.probedTime = probedStamp and reportTime(probedStamp)
     half.fixture = session:match("Fixture ID: (%d+)")
+    local trimStamp = lastMatch(session, "%[([%d%-: ]+)%] ===== Initial Trim Started")
+    half.trimTime = trimStamp and reportTime(trimStamp)
     local shapedStamp = lastMatch(session, "%[([%d%-: ]+)%] ===== Final Shaping Started")
     half.shapedTime = shapedStamp and reportTime(shapedStamp)
 
+    -- The check after the trim has its own report. One from before the latest trim doesn't count.
+    local checkStamp = (readFile(base .. "_AfterTrim_Report.txt") or ""):match(
+        "%[([%d%-: ]+)%] ===== ProbeKeys %a+ Half Completed")
+    local checkTime = checkStamp and reportTime(checkStamp)
+    half.checkTime = checkTime and half.trimTime and checkTime > half.trimTime and checkTime or nil
+
+    half.csvTime = fileTime(base .. ".csv")
     half.tapTime = fileTime(base .. ".tap")
     half.toolpathState = toolpathState(half)
     half.toolpath = half.tapTime and cachedToolpath(base .. ".tap", half.tapTime)
@@ -404,20 +413,25 @@ end
 
 -- Both halves are probed before either toolpath is made, because they share one shoulder
 -- length at middle C. Returns the step number, the half, and the instruction.
-local function nextStep(halves, preProbed)
+local function nextStep(halves, trimFolder)
     for _, name in ipairs({"Lower", "Upper"}) do
-        if not halves[name].probedTime then
-            if halves[name].probedCount > 0 then
-                return 3, name, "Probe the " .. name .. " half again. It stopped early."
+        local half = halves[name]
+        if not half.probedTime then
+            if half.probedCount > 0 then
+                return 1, name, "Probe the " .. name .. " half again. It stopped early."
             end
-            if not preProbed then
-                return 1, name, "Pre-probe the old " .. name .. " keytops."
-            end
-            return 2, name, "Trim, then probe the " .. name .. " half."
+            return 1, name, "Probe the " .. name .. " keys, before trimming them."
+        end
+        if not half.trimTime and not half.shapedTime and trimFolder == half.folder then
+            return 2, name, "Trim the old " .. name .. " keytops."
         end
     end
     for _, name in ipairs({"Lower", "Upper"}) do
-        if halves[name].toolpathState ~= "ready" and not halves[name].shapedTime then
+        local half = halves[name]
+        if half.toolpathState ~= "ready" and not half.shapedTime then
+            if not half.trimTime then
+                return 4, name, "No " .. name .. " trim recorded. Already trimmed? Make the toolpath. If not, probe again."
+            end
             return 4, name, "Make the " .. name .. " toolpath."
         end
     end
@@ -429,34 +443,41 @@ local function nextStep(halves, preProbed)
             return 5, name, "Glue the new keytops, then shape the " .. name .. " half."
         end
     end
-    return nil, nil, "Both halves have been shaped. Press Pre-probe to start the next piano."
+    return nil, nil, "Both halves have been shaped. Press Probe to start the next piano."
 end
 
 -- Text, color and done flag for each step card of one half
-local function stepStatus(half, preProbed, lastTrim)
+local function stepStatus(half, trimFolder)
     local status = {}
 
-    if preProbed then
-        status[1] = {text = "Ready to trim", color = COLOR.green, done = true}
-    else
-        status[1] = {text = "No pre-probe ready to trim", color = COLOR.faint}
-    end
-
-    status[2] = {text = lastTrim and "Last trim on this machine: " .. lastTrim or "No trim recorded",
-        color = COLOR.faint, done = half.probedCount > 0}
-
     if half.probedTime then
-        status[3] = {text = "Probed " .. shortDate(half.probedTime), color = COLOR.green, done = true}
+        status[1] = {text = "Probed " .. shortDate(half.probedTime), color = COLOR.green, done = true}
     elseif half.probedCount > 0 then
-        status[3] = {text = string.format("Not finished: %d of %d keys", half.probedCount, KEYS_PER_HALF),
+        status[1] = {text = string.format("Not finished: %d of %d keys", half.probedCount, KEYS_PER_HALF),
             color = COLOR.amber}
     else
-        status[3] = {text = "Not probed yet", color = COLOR.faint}
+        status[1] = {text = "Not probed yet", color = COLOR.faint}
+    end
+
+    if half.trimTime then
+        status[2] = {text = "Trimmed " .. shortDate(half.trimTime), color = COLOR.green, done = true}
+    elseif trimFolder == half.folder then
+        status[2] = {text = "Ready to trim", color = COLOR.blue}
+    elseif half.probedTime then
+        status[2] = {text = "No trim recorded", color = COLOR.amber}
+    else
+        status[2] = {text = "Probe the keys first", color = COLOR.faint}
+    end
+
+    if half.checkTime then
+        status[3] = {text = "Checked " .. shortDate(half.checkTime), color = COLOR.green, done = true}
+    else
+        status[3] = {text = "Optional: probes the keys again", color = COLOR.faint}
     end
 
     local state = half.toolpathState
     if state == "old" then
-        status[4] = {text = "Older than the last probing. Make it again", color = COLOR.red}
+        status[4] = {text = "Older than the key data. Make it again", color = COLOR.red}
     elseif state == "ready" and #half.badKeys > 0 then
         status[4] = {text = "Doesn't match " .. joinKeys(half.badKeys), color = COLOR.red, done = true}
     elseif state == "ready" then
@@ -529,7 +550,12 @@ local function makeToolpath(parent, half)
         choices[i] = string.format("%s:  edge chamfer %.4f\",  front corners %.3f\"", finish.name,
             mc.mcCntlGetPoundVar(inst, finish.edgeChamferVar), mc.mcCntlGetPoundVar(inst, finish.lipFilletVar))
     end
-    local warning = half.shapedTime and "CAREFUL: this half has already been shaped once.\n\n" or ""
+    local warning = ""
+    if half.shapedTime then warning = "CAREFUL: this half has already been shaped once.\n\n" end
+    if not half.trimTime then
+        warning = warning .. "CAREFUL: no trim is recorded since these keys were probed. Continue only if " ..
+            "they were already trimmed then. Otherwise the key height below is too high.\n\n"
+    end
     local dialog = wx.wxSingleChoiceDialog(parent, string.format(
         "%s%s\n\nKey height %.4f\"    Shoulder %.4f\"\n%s\n\nChoose the finish:",
         warning, half.folder, job.keyHeight, shoulder, shoulderNote), "Make toolpath", choices)
@@ -592,10 +618,10 @@ local READY = {
         tap = function() toggleSignal(mc.OSIG_OUTPUT52) end},
 }
 
-local function lastTrimTime()
-    local log = readFile(LOGS .. "FixtureOriginLog.csv") or ""
-    local stamp = lastMatch(log, "([%d%-]+ [%d:]+),InitialKeytopTrim")
-    return stamp and shortDate(reportTime(stamp))
+-- The half that can be trimmed now, or nil
+local function readTrimFolder()
+    local setup = readFile(TRIM_SETUP_FILE)
+    return setup and setup:match("piano=([^\n]+)")
 end
 
 
@@ -615,7 +641,7 @@ function KeyCutting.Panel(parent)
     local viewer = nil                      -- the 3D window, once it has been opened
     local buttons = {}                      -- tap areas of the last painted page
     local lastFileCheck, seenActivity, seenFiles = 0, 0, {}
-    local preProbed, lastTrim = false, nil
+    local trimFolder = nil                  -- the half that can be trimmed now
     local sx, sy = 1, 1
 
     local fonts = {}
@@ -718,8 +744,8 @@ function KeyCutting.Panel(parent)
     local function fileStamp(name)
         local folder = piano .. "_" .. name
         local base = LOGS .. folder .. "\\" .. folder
-        return string.format("%s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
-            fileTime(base .. ".tap"))
+        return string.format("%s %s %s %s", fileTime(base .. ".csv"), fileTime(base .. "_Report.txt"),
+            fileTime(base .. "_AfterTrim_Report.txt"), fileTime(base .. ".tap"))
     end
 
     -- Reads each half whose files changed. Returns true if one did.
@@ -734,7 +760,6 @@ function KeyCutting.Panel(parent)
                 if viewer and viewer.isOpen() then viewer.update(halves[name]) end
             end
         end
-        if changed then lastTrim = lastTrimTime() end
         return changed
     end
 
@@ -762,8 +787,8 @@ function KeyCutting.Panel(parent)
             for _, item in ipairs(pianos) do picker:Append(item.name) end
             picker:SetStringSelection(piano)
         end
-        local wasPreProbed = preProbed
-        preProbed = wx.wxFileExists(PRE_PROBE_FILE)
+        local lastTrimFolder = trimFolder
+        trimFolder = readTrimFolder()
         local newest = pianos[1]
         if newest and newest.newest > seenActivity then
             -- Follow the machine: show the half that was just probed, generated or shaped
@@ -773,7 +798,7 @@ function KeyCutting.Panel(parent)
                 return true
             end
         end
-        return loadChangedHalves() or preProbed ~= wasPreProbed
+        return loadChangedHalves() or trimFolder ~= lastTrimFolder
     end
 
     -- ----- Machine state -----
@@ -944,7 +969,7 @@ function KeyCutting.Panel(parent)
     end
 
     local function drawSteps(dc)
-        local number, stepHalf, instruction = nextStep(halves, preProbed)
+        local number, stepHalf, instruction = nextStep(halves, trimFolder)
         local bannerColor = running and COLOR.amber or COLOR.blue
         box(dc, 4, 36, 314, 50, bannerColor)
         text(dc, running and "NOW" or "NEXT", 12, 40, 11, "#FFFFFF", true)
@@ -953,7 +978,7 @@ function KeyCutting.Panel(parent)
             tapArea(4, 36, 314, 50, function() showHalf(stepHalf) end)
         end
 
-        local status = stepStatus(halves[halfName], preProbed, lastTrim)
+        local status = stepStatus(halves[halfName], trimFolder)
         for i, step in ipairs(STEPS) do
             local y = 92 + (i - 1) * 53
             local isNext = i == number and halfName == stepHalf and not running
