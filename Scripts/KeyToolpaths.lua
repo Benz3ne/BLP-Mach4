@@ -35,15 +35,15 @@ local CUTS = {
     cornerBites = {offset = 0.119, passRadii = {0.110, 0.045}, reach = 0.330, lead = 0.050},
 
     -- Takes most of the plastic out of the corners, so the small tool after it clogs less.
-    -- The 1/16" tool stays 0.015" clear of the finished edges.
+    -- The 1/16" tool stays 0.003" clear of the finished edges.
     cornerRough = {name = "SHOULDER CORNERS ROUGH", tool = 14, diameter = 0.0625, kind = "FLAT END MILL",
         rpm = 18000, feed = 40, plungeFeed = 40,
-        above = -0.040, offset = 0.046, passRadii = {0.060, 0}, reach = 0.160, lead = 0.050,
+        above = -0.040, offset = 0.034, passRadii = {0.060, 0}, reach = 0.160, lead = 0.050,
         retract = 0.27, clearance = 0.67},
 
-    corners = {name = "SHOULDER CORNERS", tool = 16, diameter = 0.057, kind = "FLAT END MILL",
+    corners = {name = "SHOULDER CORNERS", tool = 16, diameter = 0.03125, kind = "FLAT END MILL",
         rpm = 24000, feed = 40, plungeFeed = 40,
-        above = -0.040, offset = 0.0285, passRadii = {0.040, 0}, reach = 0.144, lead = 0.050,
+        above = -0.040, offset = 0.0157, passRadii = {0.040, 0}, reach = 0.144, lead = 0.050,
         retract = 0.27, clearance = 0.67},
 
     -- The chamfer stands clear of the shoulder, and a little clear of the tail beside it.
