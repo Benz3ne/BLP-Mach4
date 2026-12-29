@@ -95,8 +95,8 @@ end,
 end,
 
 [mc.OSIG_OUTPUT6] = function(state)
-    -- Front vacuum off: the keys can move, so the next trim needs a new pre-probe
-    if state == 0 then ClearPreProbe() end
+    -- Front vacuum off: the keys can move, so they must be probed again before a trim
+    if state == 0 then ClearTrimSetup() end
 end,
 
 [mc.OSIG_JOG_CONT] = function (state)
@@ -3170,16 +3170,16 @@ KEYTOP_SETTINGS = {
         }
     },
     {
-        title = "Pre-probe: Key Placement Limits",
+        title = "Probe Keys: Key Placement Limits",
         settings = {
             {var = 546, label = "Height Difference", unit = "in", default = 0.025,
-             tooltip = "Pre-probe warns about keys this much higher or lower than the median key."},
+             tooltip = "Probe Keys warns about keys this much higher or lower than the median key."},
             {var = 547, label = "Front Position", unit = "in", default = 0.020,
-             tooltip = "Pre-probe warns about keys this much further forward or back than the median key."},
+             tooltip = "Probe Keys warns about keys this much further forward or back than the median key."},
             {var = 548, label = "Turned", unit = "deg", default = 1.0,
-             tooltip = "Pre-probe warns when a key's front is turned left or right by more than this."},
+             tooltip = "Probe Keys warns when a key is turned left or right by more than this."},
             {var = 549, label = "Tilted", unit = "deg", default = 1.0,
-             tooltip = "Pre-probe warns when one end of a key sits higher than the other by more than this angle."}
+             tooltip = "Probe Keys warns when one end of a key sits higher than the other by more than this angle."}
         }
     },
     {
@@ -3424,11 +3424,11 @@ function CleanupTemp()
 end
 CleanupTemp()
 
--- Key heights saved by ProbeScripts.PreProbeKeytops
-function ClearPreProbe()
-    os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\PreProbe.txt")
+-- Key heights saved for the trim by ProbeScripts.ProbeKeys
+function ClearTrimSetup()
+    os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt")
 end
-ClearPreProbe()
+ClearTrimSetup()
 
 -- Process deferred G-code loading (called from PLC when machine is idle)
 -- Macros can't load G-code files directly (error -18), so they write a marker file.

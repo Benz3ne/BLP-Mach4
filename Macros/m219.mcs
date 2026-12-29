@@ -1,5 +1,5 @@
 function m219()
     local inst = mc.mcGetInstance()
-    ProbeScripts.PreProbeKeytops(inst)
+    ProbeScripts.ProbeKeys(inst, true)
     return mc.MERROR_NOERROR
 end

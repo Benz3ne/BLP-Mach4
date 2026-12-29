@@ -3626,10 +3626,189 @@ function ProbeScripts.RegisterFixtureBores(inst)
 end
 
 
+-- ========== TRIM SETUP ==========
+-- ProbeKeys saves what the trim needs to know. ScreenLoad.lua deletes this file when the
+-- front vacuum turns off, because the keys may have been moved.
+local TRIM_SETUP_FILE = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt"
+
+-- G55 X, Y and Z as stored in the fixture table
+local function GetG55Offsets(inst)
+    local g55X = mc.SV_FIXTURES_START + mc.SV_FIXTURES_INC
+    return mc.mcCntlGetPoundVar(inst, g55X), mc.mcCntlGetPoundVar(inst, g55X + 1), mc.mcCntlGetPoundVar(inst, g55X + 2)
+end
+
+local function SaveTrimSetup(inst, pianoName, rotation, highestZ, lowestZ)
+    local g55X, g55Y, g55Z = GetG55Offsets(inst)
+    local file = io.open(TRIM_SETUP_FILE, "w")
+    if not file then ProbeScripts.StopWithMessage(inst, "The key heights for the trim could not be saved") end
+    file:write(string.format("piano=%s\ng55X=%.6f\ng55Y=%.6f\ng55Z=%.6f\nrotation=%.4f\nhighestZ=%.4f\nlowestZ=%.4f\n",
+        pianoName, g55X, g55Y, g55Z, rotation, highestZ, lowestZ))
+    file:close()
+end
+
+-- Returns nil if there is no setup or G55 has been set again since
+local function ReadTrimSetup(inst)
+    local file = io.open(TRIM_SETUP_FILE, "r")
+    if not file then return nil end
+    local setup = {}
+    for line in file:lines() do
+        local key, value = line:match("^(%w+)=(.+)$")
+        setup[key] = tonumber(value) or value
+    end
+    file:close()
+
+    local g55X, g55Y = GetG55Offsets(inst)
+    if math.abs(g55X - setup.g55X) > 0.0001 or math.abs(g55Y - setup.g55Y) > 0.0001 then return nil end
+    return setup
+end
+
+-- ========== PROBE DATA AFTER THE TRIM ==========
+-- Keys are probed once, before the trim. The trim only changes the tops and fronts, and it
+-- cuts both to known positions, so those rows of the CSV are moved to the cut surfaces.
+-- Make, Final Keytop Shaping and Fusion then read the trimmed keys from the same file.
+local TRIMMED_FRONT_Y = -1.1893  -- Initial Trim Front.tap: tool center Y-1.4393 plus its 0.25 radius
+
+-- topZ: height of the trimmed tops above the fixture. A key already below it isn't cut.
+function ProbeScripts.ApplyTrimToCSV(csvPath, topZ, frontTrimmed)
+    local lines = {}
+    for line in io.lines(csvPath) do
+        local start, direction, x, y, z, timestamp = line:match("^(%d+,%d+),(%d),([^,]+),([^,]+),([^,]+),(.*)$")
+        y, z = tonumber(y), tonumber(z)
+        if direction == "5" then
+            line = string.format("%s,5,%s,%.6f,%.6f,%s", start, x, y, math.min(z, topZ), timestamp)
+        elseif direction == "3" and frontTrimmed then
+            line = string.format("%s,3,%s,%.6f,%.6f,%s", start, x, math.max(y, TRIMMED_FRONT_Y), z, timestamp)
+        end
+        table.insert(lines, line)
+    end
+    local file = assert(io.open(csvPath, "w"))
+    file:write(table.concat(lines, "\n"), "\n")
+    file:close()
+end
+
+-- Updates a half's probe data for a trim and notes it in the half's report
+function ProbeScripts.RecordTrim(pianoName, topZ, frontTrimmed)
+    local base = string.format("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\%s\\%s", pianoName, pianoName)
+    ProbeScripts.ApplyTrimToCSV(base .. ".csv", topZ, frontTrimmed)
+    local report = assert(io.open(base .. "_Report.txt", "a"))
+    report:write(string.format("[%s] ===== Initial Trim Started ===== tops cut to %.4f%s\n",
+        os.date("%Y-%m-%d %H:%M:%S"), topZ, frontTrimmed and string.format(", fronts cut to Y%.4f", TRIMMED_FRONT_Y) or ""))
+    report:close()
+end
+
+-- Compares the probing after the trim with the main probe data, which already allows for the
+-- trim. Returns one line per key, and the largest difference for each kind of surface.
+function ProbeScripts.CompareProbes(mainCsv, afterCsv)
+    local SURFACES = {"left side", "right side", "front", "shoulder", "top"}  -- by CSV direction
+
+    local function readPoints(path)
+        local points = {}
+        for line in io.lines(path) do
+            local key, direction, x, y, z = line:match("^%d+,(%d+),(%d),([^,]+),([^,]+),([^,]+)")
+            if key then
+                table.insert(points, {key = tonumber(key), direction = tonumber(direction),
+                    x = tonumber(x), y = tonumber(y), z = tonumber(z)})
+            end
+        end
+        return points
+    end
+
+    -- Same key, same surface, same place: sides are matched by Y, everything else by X
+    local function isSamePlace(a, b)
+        if a.key ~= b.key or a.direction ~= b.direction then return false end
+        if a.direction <= 2 then return math.abs(a.y - b.y) < 0.01 end
+        return math.abs(a.x - b.x) < 0.2
+    end
+
+    local function measured(point)
+        if point.direction <= 2 then return point.x end
+        if point.direction <= 4 then return point.y end
+        return point.z
+    end
+
+    local mainPoints = readPoints(mainCsv)
+    local changes, keyOrder, largest = {}, {}, {}
+    for _, after in ipairs(readPoints(afterCsv)) do
+        for _, before in ipairs(mainPoints) do
+            if isSamePlace(before, after) then
+                if not changes[after.key] then
+                    changes[after.key] = {}
+                    table.insert(keyOrder, after.key)
+                end
+                local change = measured(after) - measured(before)
+                local surface = SURFACES[after.direction]
+                local worst = changes[after.key][surface]
+                if not worst or math.abs(change) > math.abs(worst) then changes[after.key][surface] = change end
+                if not largest[surface] or math.abs(change) > math.abs(largest[surface].change) then
+                    largest[surface] = {change = change, key = after.key}
+                end
+                break
+            end
+        end
+    end
+
+    local lines = {}
+    for _, key in ipairs(keyOrder) do
+        local parts = {}
+        for _, surface in ipairs({"top", "front", "left side", "right side", "shoulder"}) do
+            local change = changes[key][surface]
+            if change then table.insert(parts, string.format("%s %+.4f", surface, change)) end
+        end
+        table.insert(lines, string.format("Key %d: %s", key, table.concat(parts, ", ")))
+    end
+    return lines, largest
+end
+
+-- Compares each key with the median of all keys. Returns one line for each key that looks
+-- badly placed. keys = {pianoKey, top, topNearFront, front}, topSpan = distance between the
+-- two tops, limits = {height, front} in inches and {tilt} in degrees.
+function ProbeScripts.FindMisplacedKeys(keys, topSpan, limits)
+    local tops, fronts = {}, {}
+    for _, key in ipairs(keys) do
+        table.insert(tops, key.top)
+        table.insert(fronts, key.front)
+    end
+    local usualTop, usualFront = medianOf(tops), medianOf(fronts)
+
+    local lines = {}
+    for position, key in ipairs(keys) do
+        local problems = {}
+
+        local height = key.top - usualTop
+        if height > limits.height then
+            table.insert(problems, string.format("%.3f\" too high (not fully seated?)", height))
+        elseif height < -limits.height then
+            table.insert(problems, string.format("%.3f\" too low", -height))
+        end
+
+        local front = key.front - usualFront
+        if front > limits.front then
+            table.insert(problems, string.format("%.3f\" too far back", front))
+        elseif front < -limits.front then
+            table.insert(problems, string.format("%.3f\" too far forward", -front))
+        end
+
+        local tilt = math.deg(math.atan((key.topNearFront - key.top) / topSpan))
+        if math.abs(tilt) > limits.tilt then
+            table.insert(problems, string.format("tilted %.1f degrees, front end %s", math.abs(tilt), tilt > 0 and "high" or "low"))
+        end
+
+        if #problems > 0 then
+            table.insert(lines, string.format("Key %d (position %d from the left): %s",
+                key.pianoKey, position, table.concat(problems, ", ")))
+        end
+    end
+    return lines
+end
+
+
 -- Probes the keyset and records it (CSV + report) only. Shaping files are
 -- generated separately, from Generate File, once both halves are probed and a
 -- shared shoulder length/style has been chosen.
-function ProbeScripts.ProbeKeys(inst)
+-- M208 runs this once, before the trim. Everything after it uses that data.
+-- M219 runs it again after the trim (afterTrim = true), only to see what changed: it
+-- writes its own _AfterTrim files and leaves the main data alone.
+function ProbeScripts.ProbeKeys(inst, afterTrim)
     -- Check probe deployment
     if not ProbeScripts.CheckProbeDeployed(inst) then return end
     ProbeScripts.PauseCount = 0
@@ -3671,7 +3850,9 @@ function ProbeScripts.ProbeKeys(inst)
 
     local fields = {
         {type = "instructions",
-         text = "Enter piano information for key probing.\nKey section will be auto-detected."},
+         text = afterTrim
+             and "Probes the trimmed keys again to see what changed.\nUse the same make and serial number as before the trim."
+             or "Enter piano information for key probing.\nKey section will be auto-detected."},
         {type = "text", key = "make", label = "Piano Make",
          default = "Steinway",
          validate = function(value)
@@ -3696,8 +3877,9 @@ function ProbeScripts.ProbeKeys(inst)
          end}
     }
 
-    local params = ProbeScripts.ShowDialog(inst, "Piano Key Probing", fields, "ProbeKeys")
+    local params = ProbeScripts.ShowDialog(inst, afterTrim and "Check Keys After Trim" or "Piano Key Probing", fields, "ProbeKeys")
     if not params then return end
+    os.remove(TRIM_SETUP_FILE)
 
     -- Cancel any existing G68 rotation
     mc.mcCntlGcodeExecuteWait(inst, "G69")
@@ -3708,12 +3890,12 @@ function ProbeScripts.ProbeKeys(inst)
     local KEY_SPACING = 1.7  -- inches between white keys
     local FIRST_KEY_X = 1.75  -- X position of first key center
     local BORE_SEPARATION = 46.0  -- inches between calibration bores
-    local PROBE_DROP_DEPTH = 0.15  -- uniform drop depth for X and -Y probing
+    local PROBE_DROP_DEPTH = 0.15  -- how far below its own top each key's sides, front and shoulders are probed
     local LINEARITY_THRESHOLD = 0.01  -- maximum deviation before adding extra probe points
     local X_OUTLIER_THRESHOLD = 0.012 -- chip/outlier threshold for X edge validation
     local safeTraverseZ = 2.0  -- safe Z height in work coords
     local ID_HOLE_DEPTH_THRESHOLD = -0.05  -- halfway between 0 and -0.1
-    local SAMPLE_KEY_INTERVAL = 3  -- probe every 3rd key (1, 4, 7, ... 25) for Z height and Y front sampling
+    local TOP_SPAN = 0.9  -- between the two touches on each key's top, front to back
     local NUM_KEYS = 26  -- total white keys per section
 
     -- Y positions for X edge probing
@@ -3745,7 +3927,7 @@ function ProbeScripts.ProbeKeys(inst)
     local TEST_KEYS = nil
     local keyHalfName = nil
     local traverseHeight  -- calculated after Z probing
-    local probeZ  -- uniform probe depth for X and -Y
+    local keys = {}  -- per key: pianoKey, top, topNearFront, front, probeZ (depth for its sides, front and shoulders)
     local keyValidation = {}  -- shoulder step data per key for placement validation
     local xOutlierAdjustments = {}  -- keys with auto-excluded chip/outlier X measurements
     local shoulderYBackValues = {}  -- back/shoulder Y readings, for shoulder length consistency check
@@ -3882,6 +4064,7 @@ function ProbeScripts.ProbeKeys(inst)
         local keyInfo = TEST_KEYS[keyIndex]
         local pianoKey = keyInfo[1]
         local enumKey = keyInfo[2]
+        local probeZ = keys[keyIndex].probeZ
         local results = {}
 
         local XTolerance = 0.005
@@ -3892,7 +4075,8 @@ function ProbeScripts.ProbeKeys(inst)
             if not ProbeScripts.ProtectedMove(inst, "work", xPosition, Y_POSITIONS[1], traverseHeight, 300) then return false end
             if not ProbeScripts.ProtectedMove(inst, "work", nil, nil, probeZ) then return false end
         else
-            if not ProbeScripts.ProtectedMove(inst, "work", nil, Y_POSITIONS[1], nil, 200) then return false end
+            -- Same gap, next key: go to this key's own depth on the way to the front
+            if not ProbeScripts.ProtectedMove(inst, "work", nil, Y_POSITIONS[1], probeZ, 200) then return false end
         end
 
         local sideName = direction == 1 and "left" or "right"
@@ -4010,6 +4194,7 @@ function ProbeScripts.ProbeKeys(inst)
                 accessible = true,
                 xPosition = xMidpoint,
                 yPosition = Y_POSITIONS[4],
+                probeZ = probeZ,
                 enumKey = enumKey,
                 pianoKey = pianoKey,
                 clearance = minDiff
@@ -4260,12 +4445,22 @@ function ProbeScripts.ProbeKeys(inst)
 
     pianoName = string.format("%s_%s_%s", params.make, params.serial, keyHalfName)
     pianoFolder = string.format("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\%s", pianoName)
-    -- Delete existing folder if it exists, then create fresh
-    os.execute('rmdir /s /q "' .. pianoFolder .. '" 2>nul')
-    os.execute('mkdir "' .. pianoFolder .. '"')
+    local mainCsvPath = string.format("%s\\%s.csv", pianoFolder, pianoName)
+    local filePrefix = string.format("%s\\%s", pianoFolder, pianoName)
+    if afterTrim then
+        filePrefix = filePrefix .. "_AfterTrim"
+        if not wx.wxFileExists(mainCsvPath) then
+            mc.mcCntlGcodeExecuteWait(inst, "G69")
+            ProbeScripts.StopWithMessage(inst, "There is no probe data from before the trim for " .. pianoName)
+        end
+    else
+        -- Delete existing folder if it exists, then create fresh
+        os.execute('rmdir /s /q "' .. pianoFolder .. '" 2>nul')
+        os.execute('mkdir "' .. pianoFolder .. '"')
+    end
 
-    csvPath = string.format("%s\\%s.csv", pianoFolder, pianoName)
-    local reportPath = string.format("%s\\%s_Report.txt", pianoFolder, pianoName)
+    csvPath = filePrefix .. ".csv"
+    local reportPath = filePrefix .. "_Report.txt"
     reportFile = io.open(reportPath, "w")
     if reportFile then
         for _, msg in ipairs(reportMessages) do
@@ -4294,42 +4489,33 @@ function ProbeScripts.ProbeKeys(inst)
         writeReport(string.format("  %s: %.6f", direction, offset))
     end
 
-    -- ========== SAMPLE Z HEIGHT PROBING ==========
+    -- ========== KEY TOP PROBING (every key) ==========
 
-    mc.mcCntlSetLastError(inst, "Probing sample key heights...")
+    mc.mcCntlSetLastError(inst, "Probing key tops...")
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
 
     local zProbeData = {}
-    local sampleZHeights = {}
+    local topHeights, allTops = {}, {}
 
-    -- Move to first key
-    if not ProbeScripts.ProtectedMove(inst, "work", FIRST_KEY_X, 0, nil, 300) then
-        reportFile:close()
-        return false
-    end
-
-    -- Probe sample keys (1, 7, 13, 19, 25)
-    local sampleCount = 0
-    for keyIndex = 1, NUM_KEYS, SAMPLE_KEY_INTERVAL do
+    for keyIndex = 1, NUM_KEYS do
         local keyX = FIRST_KEY_X + (keyIndex - 1) * KEY_SPACING
+        local pianoKey = TEST_KEYS[keyIndex][1]
+        local enumKey = TEST_KEYS[keyIndex][2]
 
-        if keyIndex > 1 then
-            if not ProbeScripts.ProtectedMove(inst, "work", keyX, 0, nil, 300) then
+        -- Two touches: the key height, then near the front to see if the key is tilted
+        local heights = {}
+        for i, keyY in ipairs({0, -TOP_SPAN}) do
+            if not ProbeScripts.ProtectedMove(inst, "work", keyX, keyY, nil, 300) then
                 reportFile:close()
                 return false
             end
+            heights[i] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5) - calibrationOffsets["-Z"]
+            table.insert(allTops, heights[i])
         end
 
-        local zHeight = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5)
-        zHeight = zHeight - calibrationOffsets["-Z"]
-
-        table.insert(sampleZHeights, zHeight)
-        sampleCount = sampleCount + 1
-
-        -- Find which TEST_KEY entry corresponds to this keyIndex
-        local keyInfo = TEST_KEYS[keyIndex]
-        local pianoKey = keyInfo[1]
-        local enumKey = keyInfo[2]
+        keys[keyIndex] = {pianoKey = pianoKey, top = heights[1], topNearFront = heights[2],
+            probeZ = heights[1] - PROBE_DROP_DEPTH}
+        table.insert(topHeights, heights[1])
 
         table.insert(zProbeData, {
             enumKey = enumKey,
@@ -4337,11 +4523,11 @@ function ProbeScripts.ProbeKeys(inst)
             direction = 5,
             x = keyX,
             y = 0,
-            z = zHeight,
+            z = heights[1],
             timestamp = os.date("%Y-%m-%d %H:%M:%S")
         })
 
-        writeReport(string.format("Sample key %d (piano key %d): Z=%.4f", keyIndex, pianoKey, zHeight))
+        writeReport(string.format("Key %d top: Z=%.4f  near front Z=%.4f", pianoKey, heights[1], heights[2]))
     end
 
     -- Write Z probe data to CSV
@@ -4350,19 +4536,19 @@ function ProbeScripts.ProbeKeys(inst)
     writeBatchToCSV(csvFile, zProbeData)
     csvFile:close()
 
-    -- Key height: median of the sampled keys -- the same value the Fusion
-    -- add-in sets as KeyHeight, so one low/high key can't shift it.
-    local keyHeightZ = medianOf(sampleZHeights)
+    -- Key height: median of all keys -- the same value the Fusion add-in sets
+    -- as KeyHeight, so one low/high key can't shift it.
+    local keyHeightZ = medianOf(topHeights)
+    local highestZ = math.max(table.unpack(allTops))
+    local lowestZ = math.min(table.unpack(allTops))
 
-    -- Set uniform traverse and probe heights
-    traverseHeight = keyHeightZ + 0.5
-    probeZ = keyHeightZ - PROBE_DROP_DEPTH
+    traverseHeight = highestZ + 0.5
 
     writeReport(string.format("Median Z height: %.4f", keyHeightZ))
+    writeReport(string.format("Highest top: %.4f  Lowest top: %.4f", highestZ, lowestZ))
     writeReport(string.format("Traverse height: %.4f", traverseHeight))
-    writeReport(string.format("Probe Z depth: %.4f", probeZ))
 
-    -- ========== Y FRONT EDGE PROBING (sample keys only) ==========
+    -- ========== Y FRONT EDGE PROBING (every key) ==========
 
     mc.mcCntlSetLastError(inst, "Probing Y front edges...")
 
@@ -4372,50 +4558,38 @@ function ProbeScripts.ProbeKeys(inst)
     -- Move up to traverse height first
     mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", traverseHeight))
 
-    -- Move to first sample key XY position
+    -- Move in front of the first key
     if not ProbeScripts.ProtectedMove(inst, "work", FIRST_KEY_X, FRONT_PROBE_Y, nil, 300) then
         reportFile:close()
         return false
     end
 
-    -- Drop to probe depth (stay here for all sample keys)
-    if not ProbeScripts.ProtectedMove(inst, "work", nil, nil, probeZ) then
-        reportFile:close()
-        return false
-    end
-
-    -- Probe same sample keys as Z height probing (1, 7, 13, 19, 25)
-    for keyIndex = 1, NUM_KEYS, SAMPLE_KEY_INTERVAL do
+    for keyIndex = 1, NUM_KEYS do
         local keyX = FIRST_KEY_X + (keyIndex - 1) * KEY_SPACING
+        local key = keys[keyIndex]
 
-        -- Move directly in X to next key (no Z retract needed)
-        if keyIndex > 1 then
-            if not ProbeScripts.ProtectedMove(inst, "work", keyX, nil, nil, 300) then
-                reportFile:close()
-                return false
-            end
+        -- Move straight to this key's own depth, staying in front of the keys
+        if not ProbeScripts.ProtectedMove(inst, "work", keyX, nil, key.probeZ, 300) then
+            reportFile:close()
+            return false
         end
 
         -- Probe +Y direction with single tap calibration
         local yFront = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
         yFront = yFront - calibrationOffsets["+Y"]
-
-        -- Find which TEST_KEY entry corresponds to this keyIndex
-        local keyInfo = TEST_KEYS[keyIndex]
-        local pianoKey = keyInfo[1]
-        local enumKey = keyInfo[2]
+        key.front = yFront
 
         table.insert(yFrontData, {
-            enumKey = enumKey,
-            pianoKey = pianoKey,
+            enumKey = TEST_KEYS[keyIndex][2],
+            pianoKey = key.pianoKey,
             direction = 3,
             x = keyX,
             y = yFront,
-            z = probeZ,
+            z = key.probeZ,
             timestamp = os.date("%Y-%m-%d %H:%M:%S")
         })
 
-        writeReport(string.format("Sample key %d Y front: %.4f", keyIndex, yFront))
+        writeReport(string.format("Key %d front: Y=%.4f", key.pianoKey, yFront))
     end
 
     -- Retract after all +Y probing complete
@@ -4426,6 +4600,31 @@ function ProbeScripts.ProbeKeys(inst)
     writeBatchToCSV(csvFile, yFrontData)
     csvFile:close()
     writeReport(string.format("Probed %d Y front edges", #yFrontData))
+
+    -- ========== KEY PLACEMENT ==========
+    -- Checked here, before the long side probing, so a badly placed key is fixed early.
+
+    local misplacedKeys = ProbeScripts.FindMisplacedKeys(keys, TOP_SPAN, {
+        height = mc.mcCntlGetPoundVar(inst, 546),
+        front = mc.mcCntlGetPoundVar(inst, 547),
+        tilt = mc.mcCntlGetPoundVar(inst, 549)
+    })
+    for _, problem in ipairs(misplacedKeys) do writeReport("KEY PLACEMENT: " .. problem) end
+
+    if #misplacedKeys > 0 and not afterTrim then
+        local result = wx.wxMessageBox(
+            "Check how these keys sit in the fixture:\n\n" .. table.concat(misplacedKeys, "\n") ..
+            "\n\nYES -> The keys are fine, keep probing\nNO  -> Stop to fix the keys, then run Probe Keys again",
+            "Key Placement", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
+        if result ~= wx.wxYES then
+            mc.mcCntlGcodeExecuteWait(inst, "G69")
+            writeReport("Stopped by operator to fix the key placement")
+            mc.mcCntlSetLastError(inst, "Fix the keys, then run Probe Keys again")
+            reportFile:close()
+            return false
+        end
+        writeReport("Operator accepted the key placement")
+    end
 
     -- ========== X EDGE PROBING ==========
 
@@ -4505,12 +4704,12 @@ function ProbeScripts.ProbeKeys(inst)
         local shoulderData = {}
 
         for _, shoulder in ipairs(accessibleShoulders) do
-            -- Move to shoulder probe position (uniform probeZ for all)
+            -- Move to shoulder probe position, at the key's own probe depth
             if not ProbeScripts.ProtectedMove(inst, "work", shoulder.xPosition, shoulder.yPosition, traverseHeight, 300) then
                 reportFile:close()
                 return false
             end
-            if not ProbeScripts.ProtectedMove(inst, "work", nil, nil, probeZ) then
+            if not ProbeScripts.ProtectedMove(inst, "work", nil, nil, shoulder.probeZ) then
                 reportFile:close()
                 return false
             end
@@ -4526,7 +4725,7 @@ function ProbeScripts.ProbeKeys(inst)
                 direction = 4,
                 x = shoulder.xPosition,
                 y = yBack,
-                z = probeZ,
+                z = shoulder.probeZ,
                 timestamp = os.date("%Y-%m-%d %H:%M:%S")
             })
 
@@ -4565,36 +4764,10 @@ function ProbeScripts.ProbeKeys(inst)
 
     -- ========== PLACEMENT VALIDATION ==========
 
-    local Z_TOLERANCE  = 0.025
-    local Y_TOLERANCE  = 0.020
     local SHOULDER_MIN = 0.075
     local SHOULDER_MAX = 0.500
 
     local validationErrors = {}
-
-    -- Z seating check (sample keys against their median)
-    for i, zVal in ipairs(sampleZHeights) do
-        local dev = math.abs(zVal - keyHeightZ)
-        if dev > Z_TOLERANCE then
-            local pk = TEST_KEYS[(i - 1) * SAMPLE_KEY_INTERVAL + 1][1]
-            table.insert(validationErrors, string.format(
-                "Z SEATING  Key %-3d  measured=%.4f\"  median=%.4f\"  deviation=%.4f\" (limit +/-%.3f\")",
-                pk, zVal, keyHeightZ, dev, Z_TOLERANCE))
-        end
-    end
-
-    -- Y+ front position check (sample keys against their median)
-    local yVals = {}
-    for _, pt in ipairs(yFrontData) do table.insert(yVals, pt.y) end
-    local medianY = calcMedian(yVals)
-    for _, pt in ipairs(yFrontData) do
-        local dev = math.abs(pt.y - medianY)
-        if dev > Y_TOLERANCE then
-            table.insert(validationErrors, string.format(
-                "Y POSITION Key %-3d  measured=%.4f\"  median=%.4f\"  deviation=%.4f\" (limit +/-%.3f\")",
-                pt.pianoKey, pt.y, medianY, dev, Y_TOLERANCE))
-        end
-    end
 
     -- Shoulder placement check (all keys)
     for _, kv in ipairs(keyValidation) do
@@ -4639,7 +4812,7 @@ function ProbeScripts.ProbeKeys(inst)
     -- each Key<N>Angle parameter. Typical keys sit around 0.2 deg (95% under
     -- 0.6 deg across past runs); past the limit the key is usually not seated
     -- against the jig and needs a manual look before its parameters are used.
-    local KEY_ANGLE_LIMIT = 1.0  -- degrees
+    local KEY_ANGLE_LIMIT = mc.mcCntlGetPoundVar(inst, 548)  -- degrees
     local frontsByKey = {}
     for _, pt in ipairs(yFrontData) do
         frontsByKey[pt.pianoKey] = frontsByKey[pt.pianoKey] or {}
@@ -4667,7 +4840,10 @@ function ProbeScripts.ProbeKeys(inst)
     local shoulderEstLabel = "insufficient data"
 
     local shoulderInfo
-    shoulderLengthEst, shoulderInfo = ProbeScripts.CalcShoulderLength(shoulderYBackValues, yVals)
+    -- Measured from where the fronts will be after the trim, like the other half's data
+    local trimmedFronts = {}
+    for _, key in ipairs(keys) do table.insert(trimmedFronts, math.max(key.front, TRIMMED_FRONT_Y)) end
+    shoulderLengthEst, shoulderInfo = ProbeScripts.CalcShoulderLength(shoulderYBackValues, trimmedFronts)
     if shoulderLengthEst then
         shoulderEstLabel = string.format("%.4f\"  (%s of %d readings%s)", shoulderLengthEst,
             shoulderInfo.method, shoulderInfo.n,
@@ -4706,7 +4882,7 @@ function ProbeScripts.ProbeKeys(inst)
     -- no correction is applied or sent here. Reconciling the two is entirely
     -- done in Generate File (shared middle-C shoulder by default).
     local SHOULDER_LENGTH_LIMIT = 0.015
-    if shoulderLengthEst then
+    if shoulderLengthEst and not afterTrim then
         local siblingInfo = ProbeScripts.FindShoulderSibling(params.make, params.serial, keyHalfName)
         if siblingInfo and siblingInfo.value then
             local shoulderDiff = math.abs(shoulderLengthEst - siblingInfo.value)
@@ -4726,18 +4902,21 @@ function ProbeScripts.ProbeKeys(inst)
     end
 
     -- Save validation report file
-    local validationReportPath = string.format("%s\\%s_ValidationReport.txt", pianoFolder, pianoName)
+    local validationReportPath = filePrefix .. "_ValidationReport.txt"
     local valFile = io.open(validationReportPath, "w")
     if valFile then
         valFile:write(string.format("===== Placement Validation Report =====\n"))
         valFile:write(string.format("Piano: %s  S/N: %s  Section: %s\n", params.make, params.serial, keyHalfName))
         valFile:write(string.format("Date:  %s\n\n", os.date("%Y-%m-%d %H:%M:%S")))
-        valFile:write(string.format("Thresholds: Z +/-%.3f\"  Y+ +/-%.3f\"  Shoulder %.3f\"-%.3f\"\n\n",
-            Z_TOLERANCE, Y_TOLERANCE, SHOULDER_MIN, SHOULDER_MAX))
-        if #validationErrors == 0 then
+        valFile:write(string.format("Thresholds: Shoulder %.3f\"-%.3f\"  Placement limits are in Keytop Settings\n\n",
+            SHOULDER_MIN, SHOULDER_MAX))
+        if #misplacedKeys + #validationErrors == 0 then
             valFile:write("RESULT: PASS -- No placement errors detected.\n")
         else
-            valFile:write(string.format("RESULT: %d ERROR(S) DETECTED\n\n", #validationErrors))
+            valFile:write(string.format("RESULT: %d ERROR(S) DETECTED\n\n", #misplacedKeys + #validationErrors))
+            for _, err in ipairs(misplacedKeys) do
+                valFile:write("  !! " .. err .. "\n")
+            end
             for _, err in ipairs(validationErrors) do
                 valFile:write("  !! " .. err .. "\n")
             end
@@ -4755,6 +4934,8 @@ function ProbeScripts.ProbeKeys(inst)
     -- ========== RESULTS ==========
     -- No Fusion trigger here: shaping files are built from the Generate
     -- Shaping Files screen, where both halves can share one shoulder/style.
+
+    local readyToTrim = true
 
     if #validationErrors > 0 or #xOutlierAdjustments > 0 then
         local errorLines = ""
@@ -4786,10 +4967,17 @@ function ProbeScripts.ProbeKeys(inst)
                 string.rep("=", 52) .. "\n\n" ..
                 "A validation report has been saved to:\n" ..
                 "  %s\n\n" ..
-                "The probe data has been recorded. If any of these need fixing, re-seat the\n" ..
-                "flagged keys and re-run Probe Keys before running Generate File.",
+                "The probe data has been recorded.",
                 validationReportPath)
-            wx.wxMessageBox(msg, "Placement Validation", wx.wxOK + wx.wxICON_WARNING)
+            if afterTrim then
+                wx.wxMessageBox(msg, "Placement Validation", wx.wxOK + wx.wxICON_WARNING)
+            else
+                local result = wx.wxMessageBox(
+                    msg .. "\n\nYES -> The keys are fine, allow trimming\nNO  -> Fix the keys, then run Probe Keys again",
+                    "Placement Validation", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
+                readyToTrim = result == wx.wxYES
+                writeReport(readyToTrim and "Operator accepted the placement validation" or "Operator will fix the keys and probe again")
+            end
         else
             wx.wxMessageBox(
                 string.format(
@@ -4802,6 +4990,35 @@ function ProbeScripts.ProbeKeys(inst)
                     #xOutlierAdjustments, adjLines),
                 "Outlier Adjustments", wx.wxOK + wx.wxICON_INFORMATION)
         end
+    end
+
+    if readyToTrim then
+        SaveTrimSetup(inst, pianoName, angleDegrees, highestZ, lowestZ)
+    end
+
+    -- ========== WHAT THE TRIM CHANGED ==========
+
+    if afterTrim then
+        local changeLines, largest = ProbeScripts.CompareProbes(mainCsvPath, csvPath)
+        writeReport("Change from the main probe data, which allows for the trim (inches):")
+        for _, line in ipairs(changeLines) do writeReport("  " .. line) end
+
+        local summary = {}
+        for _, surface in ipairs({"top", "front", "left side", "right side", "shoulder"}) do
+            if largest[surface] then
+                table.insert(summary, string.format("%s:  %+.4f\"  (key %d)", surface, largest[surface].change, largest[surface].key))
+            end
+        end
+        local expectedHeight = ProbeScripts.KeyHeightFromCSV(mainCsvPath)
+        local heightLine = string.format("Key height:  %.4f\" now, %.4f\" expected (%+.4f\")",
+            keyHeightZ, expectedHeight, keyHeightZ - expectedHeight)
+        writeReport(heightLine)
+        wx.wxMessageBox(heightLine .. "\n\nLargest difference from what Make and Shape will use:\n\n" ..
+            table.concat(summary, "\n") .. "\n\nEvery key is listed in:\n" .. reportPath,
+            "Keys After Trim", wx.wxOK + wx.wxICON_INFORMATION)
+        mc.mcCntlSetLastError(inst, "Check after trim complete - " .. heightLine)
+        reportFile:close()
+        return true
     end
 
     writeReport("Probe data recorded -- use Generate File to build the shaping file")
@@ -4879,390 +5096,6 @@ local function BuildTopTrimWithBlowOff(topTrimFilePath)
 end
 
 
-local PRE_PROBE_FILE = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\PreProbe.txt"
-
-local function FrontVacuumIsOn(inst, stepName)
-    local vacFrontHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)
-    if mc.mcSignalGetState(vacFrontHandle) == 1 then return true end
-
-    wx.wxMessageBox("Front vacuum must be ON before running " .. stepName .. ".\n\nPlease turn on the front vacuum and try again.",
-        "Vacuum Required", wx.wxOK + wx.wxICON_WARNING)
-    return false
-end
-
--- G55 X, Y and Z as stored in the fixture table
-local function GetG55Offsets(inst)
-    local g55X = mc.SV_FIXTURES_START + mc.SV_FIXTURES_INC
-    return mc.mcCntlGetPoundVar(inst, g55X), mc.mcCntlGetPoundVar(inst, g55X + 1), mc.mcCntlGetPoundVar(inst, g55X + 2)
-end
-
--- Returns the pre-probe results, or nil if there are none or G55 has been set again since
-local function ReadPreProbe(inst)
-    local file = io.open(PRE_PROBE_FILE, "r")
-    if not file then return nil end
-    local results = {}
-    for line in file:lines() do
-        local key, value = line:match("^(%w+)=(.+)$")
-        results[key] = tonumber(value)
-    end
-    file:close()
-
-    local g55X, g55Y = GetG55Offsets(inst)
-    if math.abs(g55X - results.g55X) > 0.0001 or math.abs(g55Y - results.g55Y) > 0.0001 then return nil end
-    return results
-end
-
-
--- Keeps every pre-probe measurement, to tune the placement limits from real jobs
-local function LogPreProbe(keys)
-    local file = io.open("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\PreProbe_" .. os.date("%Y%m%d_%H%M%S") .. ".csv", "w")
-    if not file then return end
-    file:write("Position,Top,TopNearFront,FrontLeft,FrontRight\n")
-    for position, key in ipairs(keys) do
-        file:write(string.format("%d,%.4f,%.4f,%s,%s\n", position, key.top, key.topNearFront,
-            key.frontLeft and string.format("%.4f", key.frontLeft) or "",
-            key.frontRight and string.format("%.4f", key.frontRight) or ""))
-    end
-    file:close()
-end
-
--- Compares each key with the median of all keys. Returns one line for each key that looks
--- badly placed. limits = {height, front} in inches and {turn, tilt} in degrees.
-function ProbeScripts.FindMisplacedKeys(keys, topSpan, frontSpan, limits)
-    local LOWER_KEYS = {1, 3, 4, 6, 8, 9, 11, 13, 15, 16, 18, 20, 21, 23, 25, 27, 28, 30, 32, 33, 35, 37, 39, 40, 42, 44}
-    local UPPER_KEYS = {45, 47, 49, 51, 52, 54, 56, 57, 59, 61, 63, 64, 66, 68, 69, 71, 73, 75, 76, 78, 80, 81, 83, 85, 87, 88}
-
-    local tops, fronts = {}, {}
-    for _, key in ipairs(keys) do
-        table.insert(tops, key.top)
-        if key.frontLeft and key.frontRight then
-            table.insert(fronts, (key.frontLeft + key.frontRight) / 2)
-        end
-    end
-    local usualTop, usualFront = medianOf(tops), medianOf(fronts)
-
-    local lines = {}
-    for position, key in ipairs(keys) do
-        local problems = {}
-
-        local height = key.top - usualTop
-        if height > limits.height then
-            table.insert(problems, string.format("%.3f\" too high (not fully seated?)", height))
-        elseif height < -limits.height then
-            table.insert(problems, string.format("%.3f\" too low", -height))
-        end
-
-        local tilt = math.deg(math.atan((key.topNearFront - key.top) / topSpan))
-        if math.abs(tilt) > limits.tilt then
-            table.insert(problems, string.format("tilted %.1f degrees, front end %s", math.abs(tilt), tilt > 0 and "high" or "low"))
-        end
-
-        if key.frontLeft and key.frontRight then
-            local front = (key.frontLeft + key.frontRight) / 2 - usualFront
-            if front > limits.front then
-                table.insert(problems, string.format("%.3f\" too far back", front))
-            elseif front < -limits.front then
-                table.insert(problems, string.format("%.3f\" too far forward", -front))
-            end
-
-            local turn = math.deg(math.atan((key.frontRight - key.frontLeft) / frontSpan))
-            if math.abs(turn) > limits.turn then
-                table.insert(problems, string.format("turned %.1f degrees", math.abs(turn)))
-            end
-        else
-            table.insert(problems, "front not found")
-        end
-
-        if #problems > 0 then
-            table.insert(lines, string.format("Position %d (key %d or %d): %s", position,
-                LOWER_KEYS[position], UPPER_KEYS[position], table.concat(problems, ", ")))
-        end
-    end
-    return lines
-end
-
-
--- First step of a keytop job: aligns G55/G68 to the bores, measures the top and front of
--- every key, and warns about keys that sit badly in the fixture. InitialKeytopTrim cuts from
--- these heights. ScreenLoad.lua deletes the results when the front vacuum turns off,
--- because the keys may have been moved.
-function ProbeScripts.PreProbeKeytops(inst)
-    if not ProbeScripts.CheckProbeDeployed(inst) then return end
-    if not FrontVacuumIsOn(inst, "Pre-probe") then return end
-
-    os.remove(PRE_PROBE_FILE)
-    mc.mcCntlGcodeExecuteWait(inst, "G55")
-
-    -- Cancel any existing G68 rotation
-    mc.mcCntlGcodeExecuteWait(inst, "G69")
-
-    -- Config
-    local SINGLE_TAP_FEEDRATE = 40  -- IPM for single tap probes
-    local BORE_SEPARATION = 46.0  -- inches between calibration bores
-    local KEY_SPACING = 1.7  -- inches between white keys
-    local FIRST_KEY_X = 1.75  -- X position of first key center
-    local NUM_KEYS = 26  -- Total white keys per section
-    local TOP_SPAN = 0.9  -- between the two touches on a key's top, front to back
-    local FRONT_SPAN = 0.6  -- between the two touches on a key's front, left to right
-    local FRONT_PROBE_Y = -1.75  -- Y position in front of keys for +Y probing (matches ProbeKeys)
-    local FRONT_MAX_TRAVEL = 1.0  -- a key further back than this counts as missing
-    local PROBE_DROP_DEPTH = 0.15  -- how far below the key tops the fronts are probed (matches ProbeKeys)
-    local safeTraverseZ = 2.0  -- Safe Z height for traversing (work coords, relative to surface)
-
-    -- Storage
-    local centeringHeightMachine  -- bore centering height in machine coords
-    local calibrationOffsets = {}  -- single-tap calibration offsets
-
-    -- ========== LEFT BORE POSITIONING ==========
-
-    -- Get bore location from settings (pv 540 and 541)
-    local boreMachineX = mc.mcCntlGetPoundVar(inst, 540)
-    local boreMachineY = mc.mcCntlGetPoundVar(inst, 541)
-
-    if boreMachineX == 0 and boreMachineY == 0 then
-        wx.wxMessageBox("Bore location not configured.\n\nPlease set the bore machine coordinates in Keytop Settings.",
-            "Configuration Required", wx.wxOK + wx.wxICON_ERROR)
-        return false
-    end
-
-    -- Get T1 tool table offsets
-    local toolXOffset = mc.mcToolGetData(inst, mc.MTOOL_MILL_X, 1) or 0
-    local toolYOffset = mc.mcToolGetData(inst, mc.MTOOL_MILL_Y, 1) or 0
-
-    -- Calculate spindle position needed to put probe tip at bore center
-    local spindleTargetX = boreMachineX + toolXOffset
-    local spindleTargetY = boreMachineY + toolYOffset
-
-    -- Move to safe Z height first
-    mc.mcCntlSetLastError(inst, "Moving to bore location...")
-    mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z-0.05")
-
-    -- Move spindle to calculated position
-    if not ProbeScripts.ProtectedMove(inst, "mach", spindleTargetX, spindleTargetY, nil, 300) then
-        return false
-    end
-
-    -- ========== LEFT BORE CALIBRATION ==========
-
-    -- Probe down to find bore bottom
-    local doubleResults = {}
-    doubleResults["-Z"] = ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, nil, false, nil)
-    local boreBottomZ = doubleResults["-Z"]
-
-    -- Move up 0.25" and note position for centering
-    mc.mcCntlGcodeExecuteWait(inst, "G91 G0 Z0.25")
-    centeringHeightMachine = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS)
-
-    -- Double tap all four sides for centering
-    doubleResults["+X"] = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
-    doubleResults["-X"] = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
-    doubleResults["+Y"] = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
-    doubleResults["-Y"] = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
-
-    -- Calculate and move to center
-    local leftBoreCenterX = (doubleResults["+X"] + doubleResults["-X"]) / 2
-    local leftBoreCenterY = (doubleResults["+Y"] + doubleResults["-Y"]) / 2
-    local leftBoreDiameterX = doubleResults["+X"] - doubleResults["-X"]
-    local leftBoreDiameterY = doubleResults["+Y"] - doubleResults["-Y"]
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G1 X%.4f Y%.4f F200", leftBoreCenterX, leftBoreCenterY))
-
-    -- Single tap calibration for -Z and +Y (the directions used on the keys)
-    local singleZResult = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-    calibrationOffsets["-Z"] = singleZResult - doubleResults["-Z"]
-    local singleYResult = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, SINGLE_TAP_FEEDRATE, true, nil)
-    calibrationOffsets["+Y"] = singleYResult - doubleResults["+Y"]
-
-    -- Set XY datum at bore center
-    mc.mcAxisSetPos(inst, mc.X_AXIS, 0)
-    mc.mcAxisSetPos(inst, mc.Y_AXIS, 0)
-
-    -- Move out of bore and probe surface to set temporary Z datum
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", boreBottomZ + 1))
-    if not ProbeScripts.ProtectedMove(inst, "inc", 0.6, nil, nil, 200) then
-        return false
-    end
-    local surfaceZ = ProbeScripts.ProbeOrStop(inst, 5, true, true, nil, nil, false, nil)
-    mc.mcCntlSetLastError(inst, string.format("Left bore center: X%.4f Y%.4f  (diameter X%.4f Y%.4f)  surfaceZ=%.4f",
-        leftBoreCenterX, leftBoreCenterY, leftBoreDiameterX, leftBoreDiameterY, surfaceZ))
-
-    -- ========== RIGHT BORE PROBING (skip fixture ID) ==========
-
-    -- Move to safe traverse height then to right bore
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
-    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 300) then
-        return false
-    end
-
-    -- Drop down to centering height in bore
-    if not ProbeScripts.ProtectedMove(inst, "mach", nil, nil, centeringHeightMachine) then
-        return false
-    end
-
-    -- Probe bore center
-    local xEdge1 = ProbeScripts.ProbeOrStop(inst, 1, false, true, nil, nil, false, nil)
-    local xEdge2 = ProbeScripts.ProbeOrStop(inst, 2, false, true, nil, nil, false, nil)
-    local rightBoreCenterX = (xEdge1 + xEdge2) / 2
-    local rightBoreDiameterX = xEdge1 - xEdge2
-
-    local yEdge1 = ProbeScripts.ProbeOrStop(inst, 3, false, true, nil, nil, false, nil)
-    local yEdge2 = ProbeScripts.ProbeOrStop(inst, 4, false, true, nil, nil, false, nil)
-    local rightBoreCenterY = (yEdge1 + yEdge2) / 2
-    local rightBoreDiameterY = yEdge1 - yEdge2
-
-    -- Calculate and apply G68 rotation
-    local yDifference = rightBoreCenterY
-    local xDifference = rightBoreCenterX
-    local angleDegrees = 0
-    if math.abs(xDifference) > 0.001 then
-        local angleRadians = math.atan(yDifference / xDifference)
-        angleDegrees = angleRadians * 180 / math.pi
-    end
-
-    -- Mirror the left bore's surface probe at the right bore -- but to the
-    -- LEFT of it (toward the fixture's open middle, not off the far end).
-    -- G68 only rotates in the XY plane -- it can't correct a Z tilt across
-    -- the fixture's length. Average the two bores' surface Z instead, same
-    -- "split the error from the center" logic used for X below.
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
-    if not ProbeScripts.ProtectedMove(inst, "inc", -0.6, nil, nil, 200) then return false end
-    local rightSurfaceZ = ProbeScripts.ProbeOrStop(inst, 5, false, true, nil, nil, false, nil)
-    if not ProbeScripts.ProtectedMove(inst, "work", BORE_SEPARATION, 0, nil, 200) then return false end
-
-    local halfZError = rightSurfaceZ / 2
-    local currentZWork = mc.mcAxisGetPos(inst, mc.Z_AXIS)
-    mc.mcAxisSetPos(inst, mc.Z_AXIS, currentZWork - halfZError)
-    mc.mcCntlSetLastError(inst, string.format(
-        "Right bore: X%.4f Y%.4f (diameter X%.4f Y%.4f) surfaceZ=%.4f -- Z origin split by %+.4f\" (midpoint)",
-        rightBoreCenterX, rightBoreCenterY, rightBoreDiameterX, rightBoreDiameterY, rightSurfaceZ, -halfZError))
-
-    -- The two bores should be BORE_SEPARATION apart. X was zeroed at the left
-    -- bore, so any discrepancy from nominal would otherwise land entirely on
-    -- the right bore. Split it evenly instead -- shift the origin by half the
-    -- error so each bore is off from its own nominal position by the same
-    -- amount, and the fixture's center always lands at its nominal X.
-    local separationError = xDifference - BORE_SEPARATION
-    local halfSeparationError = separationError / 2
-    local currentXWork = mc.mcAxisGetPos(inst, mc.X_AXIS)
-    mc.mcAxisSetPos(inst, mc.X_AXIS, currentXWork - halfSeparationError)
-
-    if not ProbeScripts.CheckBoreRegistration(inst, "Pre-probe", xDifference, rightSurfaceZ, nil, nil) then
-        return false
-    end
-
-    -- Log where this origin actually landed in machine coordinates (before
-    -- G68 rotation, while machine-to-work is still a plain offset on every
-    -- axis). Z's offset hasn't changed since its datum was set earlier, so
-    -- this is valid for Z too even though we're not physically there now.
-    -- No fixture ID here -- PreProbeKeytops doesn't probe the ID holes.
-    local originMachineX = mc.mcAxisGetMachinePos(inst, mc.X_AXIS) - mc.mcAxisGetPos(inst, mc.X_AXIS)
-    local originMachineY = mc.mcAxisGetMachinePos(inst, mc.Y_AXIS) - mc.mcAxisGetPos(inst, mc.Y_AXIS)
-    local originMachineZ = mc.mcAxisGetMachinePos(inst, mc.Z_AXIS) - mc.mcAxisGetPos(inst, mc.Z_AXIS)
-    ProbeScripts.LogFixtureOrigin(inst, "PreProbeKeytops", nil, originMachineX, originMachineY, originMachineZ)
-
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", angleDegrees))
-    mc.mcCntlSetLastError(inst, string.format("G68 rotation: %.4f degrees  |  bore separation %.4f\" (error %+.4f\", split %+.4f\")",
-        angleDegrees, xDifference, separationError, -halfSeparationError))
-
-    -- ========== KEY TOPS ==========
-
-    mc.mcCntlSetLastError(inst, "Probing key tops...")
-
-    -- Move to safe height
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
-
-    local function probeTop(keyX, keyY)
-        if not ProbeScripts.ProtectedMove(inst, "work", keyX, keyY, nil, 300) then return nil end
-        return ProbeScripts.ProbeOrStop(inst, 5, false, false, nil, SINGLE_TAP_FEEDRATE, true, 0.5) - calibrationOffsets["-Z"]
-    end
-
-    local keys, topHeights, allTops = {}, {}, {}
-    for keyIndex = 1, NUM_KEYS do
-        local key = {x = FIRST_KEY_X + (keyIndex - 1) * KEY_SPACING}
-        key.top = probeTop(key.x, 0)
-        key.topNearFront = key.top and probeTop(key.x, -TOP_SPAN)
-        if not key.topNearFront then
-            mc.mcCntlGcodeExecuteWait(inst, "G69")
-            return false
-        end
-
-        keys[keyIndex] = key
-        table.insert(topHeights, key.top)
-        table.insert(allTops, key.top)
-        table.insert(allTops, key.topNearFront)
-        mc.mcCntlSetLastError(inst, string.format("Key position %d: top %.4f, near front %.4f", keyIndex, key.top, key.topNearFront))
-    end
-
-    -- ========== KEY FRONTS ==========
-
-    mc.mcCntlSetLastError(inst, "Probing key fronts...")
-
-    local keyHeight = medianOf(topHeights)
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G90 G0 Z%.4f", safeTraverseZ))
-    if not ProbeScripts.ProtectedMove(inst, "work", keys[1].x - FRONT_SPAN / 2, FRONT_PROBE_Y, nil, 300)
-        or not ProbeScripts.ProtectedMove(inst, "work", nil, nil, keyHeight - PROBE_DROP_DEPTH) then
-        mc.mcCntlGcodeExecuteWait(inst, "G69")
-        return false
-    end
-
-    -- Returns nil if there is no key within reach
-    local function probeFront(x)
-        if not ProbeScripts.ProtectedMove(inst, "work", x, nil, nil, 300) then
-            ProbeScripts.StopWithMessage(inst, "Pre-probe stopped - the probe touched something in front of the keys")
-        end
-        local edge, touched = ProbeScripts.Probe(inst, 3, false, true, FRONT_MAX_TRAVEL, SINGLE_TAP_FEEDRATE, true, nil)
-        return touched and edge - calibrationOffsets["+Y"] or nil
-    end
-
-    for keyIndex, key in ipairs(keys) do
-        key.frontLeft = probeFront(key.x - FRONT_SPAN / 2)
-        key.frontRight = probeFront(key.x + FRONT_SPAN / 2)
-        mc.mcCntlSetLastError(inst, string.format("Key position %d: front %.4f / %.4f", keyIndex, key.frontLeft or 0, key.frontRight or 0))
-    end
-
-    mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
-
-    -- ========== KEY PLACEMENT ==========
-
-    LogPreProbe(keys)
-    local problems = ProbeScripts.FindMisplacedKeys(keys, TOP_SPAN, FRONT_SPAN, {
-        height = mc.mcCntlGetPoundVar(inst, 546),
-        front = mc.mcCntlGetPoundVar(inst, 547),
-        turn = mc.mcCntlGetPoundVar(inst, 548),
-        tilt = mc.mcCntlGetPoundVar(inst, 549)
-    })
-    for _, problem in ipairs(problems) do mc.mcCntlSetLastError(inst, "KEY PLACEMENT: " .. problem) end
-    if #problems > 0 then
-        local result = wx.wxMessageBox(
-            "Check how these keys sit in the fixture. Positions count from the left.\n\n" .. table.concat(problems, "\n") ..
-            "\n\nYES -> The keys are fine, allow trimming\nNO  -> Fix the keys, then run Pre-probe again",
-            "Pre-probe -- Key Placement", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
-        if result ~= wx.wxYES then
-            mc.mcCntlGcodeExecuteWait(inst, "G69")
-            mc.mcCntlSetLastError(inst, "Fix the keys, then run Pre-probe again")
-            return false
-        end
-        mc.mcCntlSetLastError(inst, "Operator accepted the key placement")
-    end
-
-    local highestZ = math.max(table.unpack(allTops))
-    local lowestZ = math.min(table.unpack(allTops))
-
-    -- ========== SAVE RESULTS FOR THE TRIM ==========
-
-    local g55X, g55Y, g55Z = GetG55Offsets(inst)
-    local resultsFile = io.open(PRE_PROBE_FILE, "w")
-    if not resultsFile then
-        ProbeScripts.StopWithMessage(inst, "Pre-probe results could not be saved")
-    end
-    resultsFile:write(string.format("g55X=%.6f\ng55Y=%.6f\ng55Z=%.6f\nrotation=%.4f\nhighestZ=%.4f\nlowestZ=%.4f\n",
-        g55X, g55Y, g55Z, angleDegrees, highestZ, lowestZ))
-    resultsFile:close()
-
-    mc.mcCntlSetLastError(inst, string.format("Pre-probe done - highest key %.4f, lowest %.4f. Ready to trim", highestZ, lowestZ))
-    return true
-end
-
-
 function ProbeScripts.InitialKeytopTrim(inst)
     ProbeScripts.StopIfNotHomed(inst)
 
@@ -5279,12 +5112,19 @@ function ProbeScripts.InitialKeytopTrim(inst)
         return
     end
 
-    if not FrontVacuumIsOn(inst, "Initial Trim") then return end
+    -- Check front vacuum is on (OUTPUT6)
+    local vacFrontHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)
+    local vacFrontState = mc.mcSignalGetState(vacFrontHandle)
+    if vacFrontState ~= 1 then
+        wx.wxMessageBox("Front vacuum must be ON before running Initial Trim.\n\nPlease turn on the front vacuum and try again.",
+            "Vacuum Required", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
 
-    local preProbe = ReadPreProbe(inst)
-    if not preProbe then
-        wx.wxMessageBox("Run Pre-probe first.\n\nThere are no key heights for this setup. They are cleared when the front vacuum turns off, Mach4 restarts, or G55 is set again.",
-            "Pre-probe Required", wx.wxOK + wx.wxICON_WARNING)
+    local setup = ReadTrimSetup(inst)
+    if not setup then
+        wx.wxMessageBox("Run Probe Keys first.\n\nThere are no key heights for this setup. They are cleared when the front vacuum turns off, Mach4 restarts, or G55 is set again.",
+            "Probe Keys Required", wx.wxOK + wx.wxICON_WARNING)
         return
     end
 
@@ -5315,7 +5155,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local fields = {
         {type = "instructions",
          text = string.format("Highest key probed: %.4f\nLowest key probed: %.4f (%.4f lower)\n\nRemoval depth is measured from the highest key.\nSelect one operation below.",
-             preProbe.highestZ, preProbe.lowestZ, preProbe.highestZ - preProbe.lowestZ)},
+             setup.highestZ, setup.lowestZ, setup.highestZ - setup.lowestZ)},
         {type = "section", label = "Top and Front / Top Only", children = {
             {type = "radio", key = "topTrimMode", label = "",
              options = {"Top and Front", "Top Only"},
@@ -5342,7 +5182,8 @@ function ProbeScripts.InitialKeytopTrim(inst)
         local extra = params.additionalRemoval or 0.010
 
         local _, _, lastTrimG55Z = GetG55Offsets(inst)
-        if lastTrimG55Z - extra - preProbe.g55Z < 0.1 then
+        local newHeight = lastTrimG55Z - extra - setup.g55Z
+        if newHeight < 0.1 then
             wx.wxMessageBox("Additional Top Only needs a finished trim first.\n\nZ is not at a trim height, so it would cut into the fixture.",
                 "Unsafe Machining Height", wx.wxOK + wx.wxICON_ERROR)
             return false
@@ -5385,6 +5226,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
         tempFile:write(topContent)
         tempFile:close()
 
+        ProbeScripts.RecordTrim(setup.piano, newHeight, false)
         local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
         local markerFile = io.open(markerPath, "w")
         if markerFile then
@@ -5404,24 +5246,24 @@ function ProbeScripts.InitialKeytopTrim(inst)
     mc.mcCntlGcodeExecuteWait(inst, "G69")
 
     -- Calculate machining height (highest key minus removal depth)
-    local machiningHeight = preProbe.highestZ - params.removalDepth
+    local machiningHeight = setup.highestZ - params.removalDepth
 
-    mc.mcCntlSetLastError(inst, string.format("Highest key: %.4f, Machining height: %.4f", preProbe.highestZ, machiningHeight))
+    mc.mcCntlSetLastError(inst, string.format("Highest key: %.4f, Machining height: %.4f", setup.highestZ, machiningHeight))
 
     -- Validate machining height is within safe range
     if machiningHeight < 0.1 or machiningHeight > 2.0 then
         wx.wxMessageBox(string.format("Calculated machining height is unsafe: %.4f inches\n\nRemoval depth: %.4f\nHighest key: %.4f\n\nResult must be between 0.1 and 2.0 inches.",
-            machiningHeight, params.removalDepth, preProbe.highestZ),
+            machiningHeight, params.removalDepth, setup.highestZ),
             "Unsafe Machining Height", wx.wxOK + wx.wxICON_ERROR)
         return false
     end
 
     -- ========== SET FINAL Z DATUM ==========
 
-    -- Set Z=0 at the machining height above the pre-probed fixture surface.
+    -- Set Z=0 at the machining height above the probed fixture surface.
     -- Working from the saved G55 Z means a repeated trim doesn't cut any deeper.
     local _, _, currentG55Z = GetG55Offsets(inst)
-    local trimG55Z = preProbe.g55Z + machiningHeight
+    local trimG55Z = setup.g55Z + machiningHeight
     mc.mcAxisSetPos(inst, mc.Z_AXIS, mc.mcAxisGetPos(inst, mc.Z_AXIS) + currentG55Z - trimG55Z)
 
     mc.mcCntlSetLastError(inst, string.format("Z datum set: machining height = %.4f", machiningHeight))
@@ -5430,7 +5272,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
 
     -- Retract to machine Z0
     mc.mcCntlGcodeExecuteWait(inst, "G90 G53 G0 Z0")
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", preProbe.rotation))
+    mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", setup.rotation))
 
     -- Close any currently loaded G-code file
     mc.mcCntlCloseGCodeFile(inst)
@@ -5504,6 +5346,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- Write the file path to a marker file. PLC checks for this file when idle,
     -- loads the G-code, and deletes the marker.
 
+    ProbeScripts.RecordTrim(setup.piano, machiningHeight, params.topTrimMode == 0)
     local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
     local markerFile = io.open(markerPath, "w")
     if markerFile then
