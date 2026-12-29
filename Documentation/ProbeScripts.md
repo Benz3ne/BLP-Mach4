@@ -639,6 +639,7 @@ Probes a tool holder to measure and save pocket position.
 
 **Dialog Options:**
 - Remove from tops: measured from the 75th percentile of the probed tops (`ProbeScripts.TopHeightForTrim`)
+- Trim Top: untick to trim only the fronts. The removal and the re-probe are then not used, and the tops stay untrimmed in the data
 - Re-probe tops first: loads T1, measures all 26 tops again and puts them in the half's CSV. Ticked when the keys were already trimmed
 - Trim the fronts: unticked when the fronts were already trimmed
 - Extra from fronts: added to the last recorded front cut, or to Front Trim Y (PV 568) when there is none. The result must be between Y-1.24 and Y-1.14
@@ -649,7 +650,8 @@ Probes a tool holder to measure and save pocket position.
    On YES it probes the two bores and the fixture ID again (`LocateFixture`, shared with M218) and uses the last finished probe of that fixture.
    Stops when that fixture has no finished probe, or when NO was chosen on its probe report
 2. Sets G55 Z at the 75th percentile height minus the removal, and restores the G68 rotation
-3. Combines the trim G-code files and queues them for the PLC to load and start when idle
+3. Combines the trim G-code files with the blow-off (three passes, at Y-3, Y0 and Y3) and queues them for the PLC to load and start when idle.
+   In the front file, T12 (right-hand) always cuts toward +X and T11 (left-hand) toward -X, so every pass is conventional
    It refuses a cut more than 0.25" below the highest key
 4. Moves the tops and fronts in the half's CSV to the cut surfaces, so Make and Final Keytop Shaping use the trimmed keys
 

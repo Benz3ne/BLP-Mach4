@@ -3751,7 +3751,7 @@ function ProbeScripts.ApplyTrimToCSV(csvPath, topZ, frontY)
     for line in io.lines(csvPath) do
         local start, direction, x, y, z, timestamp = line:match("^(%d+,%d+),(%d),([^,]+),([^,]+),([^,]+),(.*)$")
         y, z = tonumber(y), tonumber(z)
-        if direction == "5" then
+        if direction == "5" and topZ then
             line = string.format("%s,5,%s,%.6f,%.6f,%s", start, x, y, math.min(z, topZ), timestamp)
         elseif direction == "3" and frontY then
             line = string.format("%s,3,%s,%.6f,%.6f,%s", start, x, math.max(y, frontY), z, timestamp)
@@ -3768,8 +3768,12 @@ function ProbeScripts.RecordTrim(pianoName, topZ, frontY)
     local base = string.format("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\%s\\%s", pianoName, pianoName)
     ProbeScripts.ApplyTrimToCSV(base .. ".csv", topZ, frontY)
     local report = assert(io.open(base .. "_Report.txt", "a"))
-    report:write(string.format("[%s] ===== Initial Trim Started ===== tops cut to %.4f%s\n",
-        os.date("%Y-%m-%d %H:%M:%S"), topZ, frontY and string.format(", fronts cut to Y%.4f", frontY) or ""))
+    local cuts = {}
+    if topZ then table.insert(cuts, string.format("tops cut to %.4f", topZ)) end
+    if frontY then table.insert(cuts, string.format("fronts cut to Y%.4f", frontY)) end
+    -- "Initial Trim Started" means that the tops are trimmed, so the half is ready to shape
+    report:write(string.format("[%s] ===== %s ===== %s\n", os.date("%Y-%m-%d %H:%M:%S"),
+        topZ and "Initial Trim Started" or "Front Trim Started", table.concat(cuts, ", ")))
     report:close()
 end
 
@@ -5086,29 +5090,28 @@ end
 
 
 
--- Appends the standard air blow-off nozzle pass after the top trim toolpath.
--- Kept here (not in the .tap file) because "Initial Trim Top.tap" gets
--- regenerated wholesale from Fusion, which silently drops anything hand-added
--- to the file.
 -- Shared block appended after a program's cutting is done: air blow-off
 -- nozzle pass, then a direct park move (Y+48", X all the way to the -X
 -- limit) -- no M213 call, so it just parks there with no dialog -- then
 -- program end.
 local function BuildBlowOffAndParkGcode()
     return
-        "\n(AIR BLOW-OFF - DROP T10 AND POSITION)\n" ..
+        "\n(AIR BLOW-OFF - DROP THE TOOL AND POSITION)\n" ..
         "T0 M6\n" ..
         "G90 G55\n" ..
         "G0 X45. Y0.\n" ..
         "(DEPLOY NOZZLE - PASS 1 IN -X DIRECTION)\n" ..
         "T90 M6\n" ..
         "G90 G55\n" ..
-        "G0 X45. Y0.\n" ..
+        "G0 X45. Y-3.\n" ..
         "G0 Z3.\n" ..
         "G1 X0. F400.\n" ..
         "(MOVE +Y 3\" WITH NOZZLE ON - PASS 2 IN +X DIRECTION)\n" ..
-        "G0 Y3.\n" ..
+        "G0 Y0.\n" ..
         "G1 X45. F400.\n" ..
+        "(MOVE +Y 3\" WITH NOZZLE ON - PASS 3 IN -X DIRECTION)\n" ..
+        "G0 Y3.\n" ..
+        "G1 X0. F400.\n" ..
         "(END - RETRACT NOZZLE)\n" ..
         "G53 G0 Z0.\n" ..
         "T0 M6\n" ..
@@ -5118,10 +5121,9 @@ local function BuildBlowOffAndParkGcode()
         "M30\n"
 end
 
--- Reads a G-code file, strips its own M30/M2 end marker, and appends the
--- shared blow-off + park block. Used for files that get wholesale-regenerated
--- by Fusion (Initial Trim Top, Final Shaping), so nothing is hand-added to disk.
-local function AppendBlowOffAndPark(filePath, errorContext)
+-- Reads a G-code file without its own M30/M2, so the blow-off and park can follow it. They aren't
+-- in the files, because a file made again would lose them.
+local function ReadToolpath(filePath, errorContext)
     local file = io.open(filePath, "r")
     if not file then
         wx.wxMessageBox("Failed to open " .. errorContext .. " file:\n" .. filePath, "Error", wx.wxOK + wx.wxICON_ERROR)
@@ -5130,15 +5132,9 @@ local function AppendBlowOffAndPark(filePath, errorContext)
     local content = file:read("*a")
     file:close()
 
-    -- Strip the file's own M30/M2 so the blow-off pass can be appended after it
     content = content:gsub("[Mm]30[^\n]*\n?", "\n")
     content = content:gsub("[Mm]2[^\n]*\n?", "\n")
-
-    return content .. BuildBlowOffAndParkGcode()
-end
-
-local function BuildTopTrimWithBlowOff(topTrimFilePath)
-    return AppendBlowOffAndPark(topTrimFilePath, "top trim")
+    return content
 end
 
 
@@ -5321,11 +5317,14 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local fields = {
         {type = "instructions",
          text = string.format("Keys: %s\nProbed: %s\n%s\n\nTops: measured from %.4f, the 75th percentile height.\nHighest key %.4f, lowest key %.4f.\n\n%s",
-             setup.piano, probedAt, alreadyTrimmed and "These keys have already been trimmed." or "These keys have not been trimmed yet.",
+             setup.piano, probedAt, alreadyTrimmed and "The tops have already been trimmed." or "The tops have not been trimmed yet.",
              baseHeight, highestZ, lowestZ, frontText)},
         {type = "number", key = "topRemoval", label = "Remove from tops (inches)",
          default = alreadyTrimmed and 0.010 or mc.mcCntlGetPoundVar(inst, 544), persist = false, min = 0, max = 0.25,
          validateMsg = "Must be between 0-0.25"},
+        {type = "checkbox", key = "trimTop", label = "Trim Top",
+         default = 1, persist = false,
+         tooltip = "Untick to trim only the fronts. The removal and the re-probe are then not used."},
         {type = "checkbox", key = "reprobeTops", label = "Re-probe tops first",
          default = alreadyTrimmed and 1 or 0, persist = false,
          tooltip = "Loads the touch probe and measures every key top again. The removal is then measured from the new heights."},
@@ -5344,6 +5343,11 @@ function ProbeScripts.InitialKeytopTrim(inst)
 
     local extraFront = params.extraFront or 0
     local trimFronts = params.trimFronts or extraFront > 0
+    local trimTop = params.trimTop
+    if not trimTop and not trimFronts then
+        wx.wxMessageBox("Tick Trim Top, Trim the fronts, or both.", "Nothing to Trim", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
     local frontTrimY = startFrontY + extraFront
     if trimFronts and (frontTrimY < FRONT_TRIM_MIN or frontTrimY > FRONT_TRIM_MAX) then
         wx.wxMessageBox(string.format("The fronts would be cut to Y%.4f.\n\nIt must be between Y%.4f and Y%.4f. Enter less extra, or change Front Trim Y in Keytop Settings.",
@@ -5351,7 +5355,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
         return
     end
 
-    if params.reprobeTops then
+    if trimTop and params.reprobeTops then
         if not ProbeScripts.CheckProbePositions(inst) then return end
         ProbeScripts.RunProbing(inst, ReprobeTops, setup, csvPath)
         baseHeight, lowestZ, highestZ = ProbeScripts.TopHeightForTrim(csvPath)
@@ -5368,7 +5372,11 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- Cancel any existing G68 rotation
     mc.mcCntlGcodeExecuteWait(inst, "G69")
 
-    local machiningHeight = baseHeight - params.topRemoval
+    -- The front cut's depth is measured from the trimmed tops. A trim of only the fronts uses the
+    -- height the usual top trim leaves, so the fronts are cut equally deep either way.
+    local removal = params.topRemoval
+    if not trimTop then removal = alreadyTrimmed and 0 or mc.mcCntlGetPoundVar(inst, 544) end
+    local machiningHeight = baseHeight - removal
     local deepestCut = highestZ - machiningHeight
 
     -- Validate machining height is within safe range
@@ -5398,56 +5406,26 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local topTrimFile = gcodeDir .. "\\Initial Trim Top.tap"
     local frontTrimFile = gcodeDir .. "\\Initial Trim Front.tap"
 
-    local gcodeFilePath
-
-    -- Top trim content always gets the air blow-off pass appended (see
-    -- BuildTopTrimWithBlowOff), regardless of whether Front is also run.
-    local topContent = BuildTopTrimWithBlowOff(topTrimFile)
-    if not topContent then return false end
-
-    local tempDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp"
-
+    local content = ""
     if trimFronts then
-        -- Top and Front: need to combine files
-        -- Read front trim, strip M30/M2, append top trim
-        local frontFile = io.open(frontTrimFile, "r")
-        if not frontFile then
-            wx.wxMessageBox("Failed to open front trim file:\n" .. frontTrimFile, "Error", wx.wxOK + wx.wxICON_ERROR)
-            return false
-        end
-        local frontContent = frontFile:read("*a")
-        frontFile:close()
-
-        -- Strip M30/M2 from front content
-        frontContent = frontContent:gsub("[Mm]30[^\n]*\n?", "\n")
-        frontContent = frontContent:gsub("[Mm]2[^\n]*\n?", "\n")
-        frontContent = ShiftFrontTrim(frontContent, frontTrimY)
-        frontContent = frontContent .. "\n(End of front trim, continuing to top trim)\n\n"
-
-        -- Combine and write to temp file
-        gcodeFilePath = tempDir .. "\\InitialTrimCombined.tap"
-
-        local tempFile = io.open(gcodeFilePath, "w")
-        if not tempFile then
-            wx.wxMessageBox("Failed to create combined G-code file.", "Error", wx.wxOK + wx.wxICON_ERROR)
-            return false
-        end
-        tempFile:write(frontContent)
-        tempFile:write(topContent)
-        tempFile:close()
-
-    else
-        -- Top Only: write top trim content (with blow-off appended) to temp file
-        gcodeFilePath = tempDir .. "\\InitialTrimTopWithBlowOff.tap"
-
-        local tempFile = io.open(gcodeFilePath, "w")
-        if not tempFile then
-            wx.wxMessageBox("Failed to create top trim G-code file.", "Error", wx.wxOK + wx.wxICON_ERROR)
-            return false
-        end
-        tempFile:write(topContent)
-        tempFile:close()
+        local frontContent = ReadToolpath(frontTrimFile, "front trim")
+        if not frontContent then return false end
+        content = ShiftFrontTrim(frontContent, frontTrimY)
     end
+    if trimTop then
+        local topContent = ReadToolpath(topTrimFile, "top trim")
+        if not topContent then return false end
+        content = content .. "\n" .. topContent
+    end
+
+    local gcodeFilePath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\InitialTrimCombined.tap"
+    local tempFile = io.open(gcodeFilePath, "w")
+    if not tempFile then
+        wx.wxMessageBox("Failed to create the trim G-code file.", "Error", wx.wxOK + wx.wxICON_ERROR)
+        return false
+    end
+    tempFile:write(content .. BuildBlowOffAndParkGcode())
+    tempFile:close()
 
     -- Verify file exists
     local testFile = io.open(gcodeFilePath, "r")
@@ -5462,7 +5440,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- Write the file path to a marker file. PLC checks for this file when idle,
     -- loads the G-code, and deletes the marker.
 
-    ProbeScripts.RecordTrim(setup.piano, machiningHeight, trimFronts and frontTrimY or nil)
+    ProbeScripts.RecordTrim(setup.piano, trimTop and machiningHeight or nil, trimFronts and frontTrimY or nil)
     local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
     local markerFile = io.open(markerPath, "w")
     if markerFile then
@@ -5473,8 +5451,8 @@ function ProbeScripts.InitialKeytopTrim(inst)
         return false
     end
 
-    mc.mcCntlSetLastError(inst, string.format("Trim ready - %s (removal: %.3f, height: %.3f)",
-        trimFronts and "tops and fronts" or "tops only", params.topRemoval, machiningHeight))
+    mc.mcCntlSetLastError(inst, string.format("Trim ready - %s (height: %.3f)",
+        not trimTop and "fronts only" or trimFronts and "tops and fronts" or "tops only", machiningHeight))
     return true
 end
 
@@ -6197,7 +6175,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- Append the air blow-off pass + park move to the shaping file (not saved
     -- to disk -- the shaping .tap gets wholesale-regenerated by Fusion, so
     -- anything hand-added to it would be silently dropped on the next run)
-    local shapingContent = AppendBlowOffAndPark(shapingFilePath, "shaping")
+    local shapingContent = ReadToolpath(shapingFilePath, "shaping")
     if not shapingContent then
         if reportFile then reportFile:close() end
         mc.mcCntlGcodeExecuteWait(inst, "G69")
@@ -6212,7 +6190,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
         if reportFile then reportFile:close() end
         return false
     end
-    tempFile:write(shapingContent)
+    tempFile:write(shapingContent .. BuildBlowOffAndParkGcode())
     tempFile:close()
 
     -- ========== DEFERRED FILE LOAD ==========
