@@ -3170,7 +3170,9 @@ KEYTOP_SETTINGS = {
         title = "Trim",
         settings = {
             {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
-             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."}
+             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."},
+            {var = 568, label = "Front Trim Y (G55)", unit = "in", default = -1.1893,
+             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe finished keytop edge and the shaping cuts don't move with it."}
         }
     },
     {
