@@ -3335,11 +3335,22 @@ local function ShowSettings(title, sections)
 end
 
 function SystemSettings()
-    ShowSettings("System Settings", SYSTEM_SETTINGS)
+    ShowSettings("Machine Settings", SYSTEM_SETTINGS)
 end
 
 function KeytopSettings()
     ShowSettings("Keytop Settings", KEYTOP_SETTINGS)
+end
+
+-- Used by the settings buttons on the production screen, to keep operators from changing them by accident
+function OpenWithPassword(openSettings)
+    local PASSWORD = "1497"
+    local typed = wx.wxGetPasswordFromUser("Enter the password to open these settings.", "Password")
+    if typed == PASSWORD then
+        openSettings()
+    elseif typed ~= "" then
+        wx.wxMessageBox("Wrong password.", "Password", wx.wxOK + wx.wxICON_WARNING)
+    end
 end
 
 

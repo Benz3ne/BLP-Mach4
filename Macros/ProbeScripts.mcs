@@ -5069,7 +5069,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     local tabCheckOk, tabResult = pcall(function()
         local tab1 = scr.GetProperty("nbGCodeMDI1", "Current Tab")
         local tab2 = scr.GetProperty("nbGCodeMDI2", "Current Tab")
-        return (tab1 == "0" or tab1 == 0) or (tab2 == "0" or tab2 == 0)
+        return tonumber(tab1) ~= 1 and tonumber(tab2) ~= 1  -- the production screen has neither tab
     end)
 
     if tabCheckOk and not tabResult then
@@ -5343,7 +5343,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     local tabCheckOk, tabResult = pcall(function()
         local tab1 = scr.GetProperty("nbGCodeMDI1", "Current Tab")
         local tab2 = scr.GetProperty("nbGCodeMDI2", "Current Tab")
-        return (tab1 == "0" or tab1 == 0) or (tab2 == "0" or tab2 == 0)
+        return tonumber(tab1) ~= 1 and tonumber(tab2) ~= 1  -- the production screen has neither tab
     end)
 
     if tabCheckOk and not tabResult then

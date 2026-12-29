@@ -509,7 +509,7 @@ UIStates = {
 ---
 
 #### `KEYTOP_SETTINGS` Table
-**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Open Settings.
+**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Machine Settings. On STM1325_Production.set, both settings buttons go through `OpenWithPassword()`, which asks for a password first.
 
 **Sections:**
 - Fixture (left bore): PV 540-541
