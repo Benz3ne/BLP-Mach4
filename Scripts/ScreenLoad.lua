@@ -94,6 +94,11 @@ end,
     end
 end,
 
+[mc.OSIG_OUTPUT6] = function(state)
+    -- Front vacuum off: the keys can move, so they must be probed again before a trim
+    if state == 0 then ClearTrimSetup() end
+end,
+
 [mc.OSIG_JOG_CONT] = function (state)
     if( state == 1) then 
        scr.SetProperty('labJogMode', 'Label', 'Continuous');
@@ -3138,15 +3143,6 @@ SYSTEM_SETTINGS = {
         }
     },
     {
-        title = "Keytop Replacement",
-        settings = {
-            {var = 540, label = "Left Bore X (Machine)", unit = "in",
-             tooltip = "X machine coordinate of left calibration bore center."},
-            {var = 541, label = "Left Bore Y (Machine)", unit = "in",
-             tooltip = "Y machine coordinate of left calibration bore center."}
-        }
-    },
-    {
         title = "Laser (T91)",
         settings = {
             {var = 545, label = "Laser Height Offset", unit = "in",
@@ -3155,25 +3151,96 @@ SYSTEM_SETTINGS = {
     }
 }
 
-function LoadSystemSettings()
+-- Keytop Settings Configuration
+KEYTOP_SETTINGS = {
+    {
+        title = "Fixture",
+        settings = {
+            {var = 540, label = "Left Bore X (Machine)", unit = "in",
+             tooltip = "X machine coordinate of left calibration bore center."},
+            {var = 541, label = "Left Bore Y (Machine)", unit = "in",
+             tooltip = "Y machine coordinate of left calibration bore center."}
+        }
+    },
+    {
+        title = "Trim",
+        settings = {
+            {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
+             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."}
+        }
+    },
+    {
+        title = "Probe Keys: Key Placement Limits",
+        settings = {
+            {var = 546, label = "Height Difference", unit = "in", default = 0.025,
+             tooltip = "Probe Keys warns about keys this much higher or lower than the keys next to them."},
+            {var = 547, label = "Front Position", unit = "in", default = 0.020,
+             tooltip = "Probe Keys warns about keys this much further forward or back than the median key."},
+            {var = 548, label = "Turned", unit = "deg", default = 1.0,
+             tooltip = "Probe Keys warns when a key is turned left or right by more than this."}
+        }
+    },
+    {
+        title = "Probe Keys: Side and Shoulder Readings",
+        settings = {
+            {var = 551, label = "X Reading Exclusion", unit = "in", default = 0.012,
+             tooltip = "Side readings on the front of a key this far from that side's median are left out of the slot check.\nMake still uses every reading."},
+            {var = 552, label = "Extra Side Probes", unit = "in", default = 0.010,
+             tooltip = "A side that is out of straight by more than this gets four extra touches."},
+            {var = 553, label = "Shoulder Spread", unit = "in", default = 0.060,
+             tooltip = "Probe Keys warns when the shoulder readings across the half differ by more than this."},
+            {var = 554, label = "Upper/Lower Shoulder", unit = "in", default = 0.015,
+             tooltip = "Probe Keys tells you when the two halves' shoulder lengths differ by this much."}
+        }
+    },
+    {
+        title = "Make Toolpath: Key Height Limits",
+        settings = {
+            {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,
+             tooltip = "Make refuses keys that probe lower than this above the fixture."},
+            {var = 543, label = "Highest Key Height", unit = "in", default = 0.55,
+             tooltip = "Make refuses keys that probe higher than this above the fixture.\nFronts of keys over about 0.555 are cut in three depths."}
+        }
+    },
+    {
+        title = "Make Toolpath: Finish",
+        settings = {
+            {var = 566, label = "Edge Chamfer", unit = "in", default = 0.0135,
+             tooltip = "How far the top edges are taken down (0.005 to 0.030)."},
+            {var = 567, label = "Front Corners", unit = "in", default = 0.085,
+             tooltip = "Radius of the two front corners (0.020 to 0.150)."}
+        }
+    },
+    {
+        title = "Shape: Glued Keytop Check",
+        settings = {
+            {var = 555, label = "Height Tolerance", unit = "in", default = 0.005,
+             tooltip = "Shape flags new keytops that sit this much higher or lower than expected, on average."}
+        }
+    }
+}
+
+local function LoadSettings(sections)
     -- Loop through sections first
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         -- Then loop through settings within each section
         for _, setting in ipairs(section.settings) do
-            local value = mc.mcProfileGetDouble(inst, "SystemSettings", "PV" .. setting.var, setting.default or 0)
+            -- Read as text: mcProfileGetDouble turned defaults such as 0.0135 into 0
+            local value = tonumber((mc.mcProfileGetString(inst, "SystemSettings", "PV" .. setting.var, tostring(setting.default or 0))))
             mc.mcCntlSetPoundVar(inst, setting.var, value)
         end
     end
 end
-LoadSystemSettings()
+LoadSettings(SYSTEM_SETTINGS)
+LoadSettings(KEYTOP_SETTINGS)
 
 
--- System Settings Dialog Function
-function SystemSettings()
+-- Settings window shared by System Settings and Keytop Settings
+local function ShowSettings(title, sections)
     local VALUE_FORMAT = "%.4f"
     
     -- Create dialog
-    local dialog = wx.wxDialog(wx.NULL, wx.wxID_ANY, "System Settings",
+    local dialog = wx.wxDialog(wx.NULL, wx.wxID_ANY, title,
                               wx.wxDefaultPosition, wx.wxSize(450, 500))
     dialog:Centre()
     local panel = wx.wxPanel(dialog, wx.wxID_ANY)
@@ -3185,7 +3252,7 @@ function SystemSettings()
     
     -- Calculate maximum label width for consistent alignment
     local maxLabelWidth = 0
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         for _, setting in ipairs(section.settings) do
             local testLabel = wx.wxStaticText(scroll, wx.wxID_ANY, setting.label .. ":")
             local width = testLabel:GetBestSize():GetWidth()
@@ -3197,7 +3264,7 @@ function SystemSettings()
     end
     
     -- Build UI for each section
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         -- Section header
         local header = wx.wxStaticText(scroll, wx.wxID_ANY, section.title)
         header:SetFont(wx.wxFont(10, wx.wxFONTFAMILY_DEFAULT, 
@@ -3265,6 +3332,14 @@ function SystemSettings()
         mc.mcCntlSetLastError(inst, "Settings saved")
     end
     dialog:Destroy()
+end
+
+function SystemSettings()
+    ShowSettings("System Settings", SYSTEM_SETTINGS)
+end
+
+function KeytopSettings()
+    ShowSettings("Keytop Settings", KEYTOP_SETTINGS)
 end
 
 
@@ -3359,6 +3434,12 @@ function CleanupTemp()
     end
 end
 CleanupTemp()
+
+-- Key heights saved for the trim by ProbeScripts.ProbeKeys
+function ClearTrimSetup()
+    os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt")
+end
+ClearTrimSetup()
 
 -- Process deferred G-code loading (called from PLC when machine is idle)
 -- Macros can't load G-code files directly (error -18), so they write a marker file.
@@ -4244,7 +4325,7 @@ if MachineLog then
         "MachinePark", "ReturnToMachineZero", "TargetMove", "MeasureCurrentTool", "SelectToolDialog",
         "DeployVirtual", "SetWorkOffset", "CancelG68", "SetCenter", "ToggleHeightOffset",
         "ToggleSoftLimits", "KeyboardInputsToggle", "ToggleAuxOutput", "ToggleAutomation",
-        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "MaintenanceDialog"
+        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "KeytopSettings", "MaintenanceDialog"
     })
 end
 

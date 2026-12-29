@@ -505,11 +505,24 @@ UIStates = {
 - Laser (T91): PV 521-522
 - Tool Change: PV 523-525
 - Height Setter: PV 526-533
-- Keytop Replacement: PV 540-541
 
 ---
 
-#### `LoadSystemSettings()`
+#### `KEYTOP_SETTINGS` Table
+**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Open Settings.
+
+**Sections:**
+- Fixture (left bore): PV 540-541
+- Trim (usual removal depth): PV 544
+- Key placement limits for Probe Keys: PV 546-548
+- Side and shoulder reading limits for Probe Keys: PV 551-554
+- Key height limits for Make: PV 542-543
+- Finish for Make: PV 566-567
+- Glued keytop height tolerance for Shape: PV 555
+
+---
+
+#### `LoadSettings(sections)`
 **Purpose:** Load all system settings from profile into pound variables.
 
 **Called:** At startup

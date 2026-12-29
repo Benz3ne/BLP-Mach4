@@ -606,14 +606,17 @@ Probes a tool holder to measure and save pocket position.
 
 ### ProbeScripts.ProbeKeys()
 
-**Comprehensive piano key probing system.** Measures white key geometry for keytop replacement.
+**Comprehensive piano key probing system.** Measures white key geometry for keytop replacement. M208 runs it once, before the trim, and every later step uses that data.
 
 **Features:**
 - Bore-based fixture alignment with G68 rotation
 - Single-tap calibration with offset compensation
 - Fixture ID detection via 10-bit binary holes
 - Auto-detect lower/upper key set from shoulder geometry
-- Per-key height measurement
+- Top and front of every key
+- One report at the end: keys higher or lower than their neighbors, too far forward or back, or turned (limits are PV 546-548 in Keytop Settings)
+- Slot check in the same report: each key's shoulders against the shape that belongs in its slot. Keys with the same shape (such as C and F, or B and E) can't be told apart
+- Sides, front and shoulders are probed 0.15" below that key's own top
 - X edge probing at 6 Y positions with linearity analysis
 - Extra probe points when linearity threshold exceeded
 - Shoulder accessibility detection and probing
@@ -621,28 +624,29 @@ Probes a tool holder to measure and save pocket position.
 **Output:**
 - CSV file with all probe data
 - Report file with calibration info and fixture ID
+- `Temp\TrimSetup.txt` for the trim. ScreenLoad.lua deletes it when the front vacuum turns off or Mach4 starts
+
+**After the trim:** M219 runs `ProbeKeys(inst, true)`. It probes the keys again, writes its own `_AfterTrim` files, and reports how far each surface is from the main data. Nothing else uses those files.
 
 ---
 
 ### ProbeScripts.InitialKeytopTrim()
 
-**Generates and queues G-code for initial keytop surface trimming.**
+**Trims the old keytops using the ProbeKeys results (M210).** Does no probing.
 
 **Dialog Options:**
-- Top Trim Depth (inches)
-- Trim Operation: Full Trim / Top Only / Front Only
+- Top and Front / Top Only
+- Removal Depth (inches), measured from the highest probed key
+- Additional Top Only: lowers Z from the last trim and reruns the top toolpath
 
 **Process:**
-1. Performs bore alignment and G68 rotation (same as ProbeKeys)
-2. Reads fixture ID from binary holes
-3. Searches log files for matching fixture ID to get average Z height from previous ProbeKeys run
-4. Calculates trim height: `avgZ - trimDepth`
-5. Loads and modifies template G-code files, adjusting Z values
-6. Writes combined G-code to piano folder
-7. Creates deferred load marker for PLC to load file when idle
+1. Reads the ProbeKeys results. Stops if there are none, or if G55 X/Y has changed since
+2. Sets G55 Z at the highest key minus the removal depth, and restores the G68 rotation
+3. Combines the trim G-code files and queues them for the PLC to load and start when idle
+4. Moves the tops and fronts in the half's CSV to the cut surfaces, so Make and Final Keytop Shaping use the trimmed keys
 
 **Prerequisites:**
-- Must run ProbeKeys first (needs average Z height from log)
+- Must run ProbeKeys first
 - Front vacuum must be ON
 - Must be on GCode tab (not MDI)
 
