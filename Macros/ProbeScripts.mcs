@@ -3151,11 +3151,20 @@ local function medianOf(values)
     return (s[mid] + s[mid + 1]) / 2
 end
 
+local FRONT_FILE_Y = -1.1893  -- where Initial Trim Front.tap cuts: tool center Y-1.4393 plus its 0.25 radius
+
+-- The front that shoulder lengths are measured from. The shaping cuts were set up for fronts
+-- trimmed at FRONT_FILE_Y, so moving Front Trim Y in Keytop Settings must not move the shoulder cut.
+local function shoulderFrontY(frontYs)
+    local frontTrimY = mc.mcCntlGetPoundVar(mc.mcGetInstance(), 568)
+    return medianOf(frontYs) - (frontTrimY - FRONT_FILE_Y)
+end
+
 -- backYs: -Y shoulder readings; frontYs: +Y front edge readings.
 -- Returns shoulderLength (or nil), {n, dropped, method, cleanSpread}
 function ProbeScripts.CalcShoulderLength(backYs, frontYs)
     if #backYs == 0 or #frontYs == 0 then return nil end
-    local frontMed = medianOf(frontYs)
+    local frontMed = shoulderFrontY(frontYs)
     local sorted = {}
     for _, v in ipairs(backYs) do sorted[#sorted + 1] = v end
     table.sort(sorted)
@@ -3264,7 +3273,7 @@ function ProbeScripts.JunctionShoulderFromCSV(csvPath)
     f:close()
     if #fronts == 0 or #backs == 0 then return nil end
 
-    local frontMed = medianOf(fronts)
+    local frontMed = shoulderFrontY(fronts)
     local vw, total = {}, 0
     for _, b in ipairs(backs) do
         local d = whiteKeysFromBoundary(b.key)
@@ -3666,18 +3675,26 @@ end
 -- Keys are probed once, before the trim. The trim only changes the tops and fronts, and it
 -- cuts both to known positions, so those rows of the CSV are moved to the cut surfaces.
 -- Make, Final Keytop Shaping and Fusion then read the trimmed keys from the same file.
-local TRIMMED_FRONT_Y = -1.1893  -- Initial Trim Front.tap: tool center Y-1.4393 plus its 0.25 radius
+local FRONT_TRIM_MIN, FRONT_TRIM_MAX = -1.24, -1.14
+
+-- Moves the front trim file from the line it was made for to the one in Keytop Settings
+local function ShiftFrontTrim(content, frontTrimY)
+    return (content:gsub("Y(%-?%d*%.?%d+)", function(y)
+        return string.format("Y%.4f", y + frontTrimY - FRONT_FILE_Y)
+    end))
+end
 
 -- topZ: height of the trimmed tops above the fixture. A key already below it isn't cut.
-function ProbeScripts.ApplyTrimToCSV(csvPath, topZ, frontTrimmed)
+-- frontY: where the fronts were cut, or nil when only the tops were.
+function ProbeScripts.ApplyTrimToCSV(csvPath, topZ, frontY)
     local lines = {}
     for line in io.lines(csvPath) do
         local start, direction, x, y, z, timestamp = line:match("^(%d+,%d+),(%d),([^,]+),([^,]+),([^,]+),(.*)$")
         y, z = tonumber(y), tonumber(z)
         if direction == "5" then
             line = string.format("%s,5,%s,%.6f,%.6f,%s", start, x, y, math.min(z, topZ), timestamp)
-        elseif direction == "3" and frontTrimmed then
-            line = string.format("%s,3,%s,%.6f,%.6f,%s", start, x, math.max(y, TRIMMED_FRONT_Y), z, timestamp)
+        elseif direction == "3" and frontY then
+            line = string.format("%s,3,%s,%.6f,%.6f,%s", start, x, math.max(y, frontY), z, timestamp)
         end
         table.insert(lines, line)
     end
@@ -3687,12 +3704,12 @@ function ProbeScripts.ApplyTrimToCSV(csvPath, topZ, frontTrimmed)
 end
 
 -- Updates a half's probe data for a trim and notes it in the half's report
-function ProbeScripts.RecordTrim(pianoName, topZ, frontTrimmed)
+function ProbeScripts.RecordTrim(pianoName, topZ, frontY)
     local base = string.format("C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\%s\\%s", pianoName, pianoName)
-    ProbeScripts.ApplyTrimToCSV(base .. ".csv", topZ, frontTrimmed)
+    ProbeScripts.ApplyTrimToCSV(base .. ".csv", topZ, frontY)
     local report = assert(io.open(base .. "_Report.txt", "a"))
     report:write(string.format("[%s] ===== Initial Trim Started ===== tops cut to %.4f%s\n",
-        os.date("%Y-%m-%d %H:%M:%S"), topZ, frontTrimmed and string.format(", fronts cut to Y%.4f", TRIMMED_FRONT_Y) or ""))
+        os.date("%Y-%m-%d %H:%M:%S"), topZ, frontY and string.format(", fronts cut to Y%.4f", frontY) or ""))
     report:close()
 end
 
@@ -4811,8 +4828,9 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
 
     local shoulderInfo
     -- Measured from where the fronts will be after the trim, like the other half's data
+    local frontTrimY = mc.mcCntlGetPoundVar(inst, 568)
     local trimmedFronts = {}
-    for _, key in ipairs(keys) do table.insert(trimmedFronts, math.max(key.front, TRIMMED_FRONT_Y)) end
+    for _, key in ipairs(keys) do table.insert(trimmedFronts, math.max(key.front, frontTrimY)) end
     shoulderLengthEst, shoulderInfo = ProbeScripts.CalcShoulderLength(shoulderYBackValues, trimmedFronts)
     if shoulderLengthEst then
         shoulderEstLabel = string.format("%.4f\"  (%s of %d readings%s)", shoulderLengthEst,
@@ -5115,6 +5133,13 @@ function ProbeScripts.InitialKeytopTrim(inst)
         end
     end
 
+    local frontTrimY = mc.mcCntlGetPoundVar(inst, 568)
+    if frontTrimY < FRONT_TRIM_MIN or frontTrimY > FRONT_TRIM_MAX then
+        wx.wxMessageBox(string.format("Front Trim Y in Keytop Settings is %.4f.\n\nIt must be between %.4f and %.4f.",
+            frontTrimY, FRONT_TRIM_MIN, FRONT_TRIM_MAX), "Front Trim Y", wx.wxOK + wx.wxICON_ERROR)
+        return
+    end
+
     mc.mcCntlGcodeExecuteWait(inst, "G55")
 
     -- Show dialog to get trim parameters
@@ -5192,7 +5217,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
         tempFile:write(topContent)
         tempFile:close()
 
-        ProbeScripts.RecordTrim(setup.piano, newHeight, false)
+        ProbeScripts.RecordTrim(setup.piano, newHeight, nil)
         local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
         local markerFile = io.open(markerPath, "w")
         if markerFile then
@@ -5272,6 +5297,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
         -- Strip M30/M2 from front content
         frontContent = frontContent:gsub("[Mm]30[^\n]*\n?", "\n")
         frontContent = frontContent:gsub("[Mm]2[^\n]*\n?", "\n")
+        frontContent = ShiftFrontTrim(frontContent, frontTrimY)
         frontContent = frontContent .. "\n(End of front trim, continuing to top trim)\n\n"
 
         -- Combine and write to temp file
@@ -5312,7 +5338,7 @@ function ProbeScripts.InitialKeytopTrim(inst)
     -- Write the file path to a marker file. PLC checks for this file when idle,
     -- loads the G-code, and deletes the marker.
 
-    ProbeScripts.RecordTrim(setup.piano, machiningHeight, params.topTrimMode == 0)
+    ProbeScripts.RecordTrim(setup.piano, machiningHeight, params.topTrimMode == 0 and frontTrimY or nil)
     local markerPath = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\DeferredGCode.txt"
     local markerFile = io.open(markerPath, "w")
     if markerFile then

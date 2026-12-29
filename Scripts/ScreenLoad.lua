@@ -1234,9 +1234,9 @@ function CycleStart()
         local tabG_Mditwo = scr.GetProperty("nbGCodeMDI2", "Current Tab") or ""
         local state = mc.mcCntlGetState(inst)
 
-        -- Skip all checks if already running (e.g., single block mode)
-        -- States 100-199 = File Run (including 113 = single block hold)
-        if state >= 100 and state < 200 then
+        -- Skip all checks if already running (e.g., paused or single block mode)
+        -- States 100-199 = File Run, 200-299 = MDI Run (probing, tool changes)
+        if state >= 100 and state < 300 then
             mc.mcCntlCycleStart(inst)
             return
         end
@@ -1416,9 +1416,7 @@ function CycleStart()
 
         -- Tab numbers already parsed earlier for work offset check
 
-        if state == mc.MC_STATE_MRUN_MACROH then
-            mc.mcCntlCycleStart(inst)
-        elseif tabNum == 0 and tabG_MdioneNum == 1 then
+        if tabNum == 0 and tabG_MdioneNum == 1 then
             scr.ExecMdi('mdi1')
         elseif tabNum == 5 and tabG_MditwoNum == 1 then
             scr.ExecMdi('mdi2')
@@ -2795,6 +2793,12 @@ UIStates = {
                   off = {bg = "#4B4B4B"}}
     },
 
+    btnPause = {
+        check = {signal = mc.OSIG_FEEDHOLD},
+        states = {on = {bg = "#FFFF00", fg = "#000000", label = "PAUSED"},
+                  off = {bg = "#C0C0C0", fg = "#000000", label = "Pause"}}
+    },
+
     btnToggleSpindle = {
         check = {signal = mc.OSIG_SPINDLEON},
         states = {on = {bg = "#00FF00", fg = "#000000", label = "Spindle\nON"},
@@ -3166,7 +3170,9 @@ KEYTOP_SETTINGS = {
         title = "Trim",
         settings = {
             {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
-             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."}
+             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."},
+            {var = 568, label = "Front Trim Y (G55)", unit = "in", default = -1.1893,
+             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe finished keytop edge and the shaping cuts don't move with it."}
         }
     },
     {

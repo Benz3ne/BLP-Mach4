@@ -509,11 +509,11 @@ UIStates = {
 ---
 
 #### `KEYTOP_SETTINGS` Table
-**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Machine Settings. On STM1325_Production.set, both settings buttons go through `OpenWithPassword()`, which asks for a password first.
+**Purpose:** Configuration for the Keytop Settings dialog, opened by the button under Machine Settings. On STM1325_Production.set, both settings buttons go through `OpenWithPassword()`, which asks for a password first. That screen also turns dust auto and boot auto on when it loads and each time the machine is enabled. Its Pause button is a feed hold; `CycleStart()` resumes it.
 
 **Sections:**
 - Fixture (left bore): PV 540-541
-- Trim (usual removal depth): PV 544
+- Trim (usual removal depth, front trim Y): PVs 544 and 568. Trim shifts Initial Trim Front.tap to the front trim Y (-1.24 to -1.14) and records it in the probe data. The finished keytop edge and the shoulder cut do not follow it.
 - Key placement limits for Probe Keys: PV 546-548
 - Side and shoulder reading limits for Probe Keys: PV 551-554
 - Key height limits for Make: PV 542-543
