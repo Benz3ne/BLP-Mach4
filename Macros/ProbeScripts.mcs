@@ -3806,6 +3806,46 @@ function ProbeScripts.FindMisplacedKeys(keys, limits)
 end
 
 
+-- Checks that the key in a slot has the shoulders that belong there. leftStep and rightStep
+-- are how far the tail is cut in on each side. Returns a line describing the problem, or nil.
+-- Keys with the same shape (such as C and F, or B and E) can't be told apart.
+function ProbeScripts.CheckKeySlot(pianoKey, leftStep, rightStep)
+    -- From 26 past probe runs. Between the first two, a small shoulder and a worn straight
+    -- side look the same, so the key gets the benefit of the doubt.
+    local MISSING_BELOW, UNEXPECTED_ABOVE, TOO_WIDE = 0.040, 0.100, 0.500
+    local NOTES = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
+    local SHOULDERS = {C = "right", D = "both", E = "left", F = "right", G = "both", A = "both", B = "left"}
+    local SHAPE_TEXT = {left = "a left shoulder only", right = "a right shoulder only",
+        both = "shoulders on both sides", none = "no shoulders"}
+
+    local note = NOTES[(pianoKey + 20) % 12 + 1]
+    local expected = SHOULDERS[note]
+    if pianoKey == 1 then expected = "right" end
+    if pianoKey == 88 then expected = "none" end
+
+    local function hasShoulder(step, isExpected)
+        return step > (isExpected and MISSING_BELOW or UNEXPECTED_ABOVE)
+    end
+    local hasLeft = hasShoulder(leftStep, expected == "left" or expected == "both")
+    local hasRight = hasShoulder(rightStep, expected == "right" or expected == "both")
+    local found = hasLeft and hasRight and "both" or hasLeft and "left" or hasRight and "right" or "none"
+    if found ~= expected then
+        return string.format("Key %d (%s): WRONG SLOT? It has %s, but this slot needs %s (left %.3f\", right %.3f\")",
+            pianoKey, note, SHAPE_TEXT[found], SHAPE_TEXT[expected], leftStep, rightStep)
+    end
+
+    -- A and G both have two shoulders, but A's left one is wider and G's right one is
+    if expected == "both" and (note == "A" and leftStep < rightStep or note == "G" and leftStep > rightStep + 0.03) then
+        return string.format("Key %d (%s): WRONG SLOT? Its shoulders look like %s key (left %.3f\", right %.3f\")",
+            pianoKey, note, note == "A" and "a G" or "an A", leftStep, rightStep)
+    end
+
+    if math.max(leftStep, rightStep) > TOO_WIDE then
+        return string.format("Key %d (%s): a shoulder is over %.3f\" wide (left %.3f\", right %.3f\")",
+            pianoKey, note, TOO_WIDE, leftStep, rightStep)
+    end
+end
+
 -- Probes the keyset and records it (CSV + report) only. Shaping files are
 -- generated separately, from Generate File, once both halves are probed and a
 -- shared shoulder length/style has been chosen.
@@ -4049,17 +4089,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         end
         if #good < 2 then return vals, {} end  -- not enough clean points, don't filter
         return good, bad
-    end
-
-    local function keyShoulderType(pianoKey)
-        if pianoKey == 1  then return "right" end
-        if pianoKey == 88 then return "none"  end
-        local notes = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"}
-        local note = notes[((pianoKey + 20) % 12) + 1]
-        if note == "B" or note == "E" then return "left"  end
-        if note == "F" or note == "C" then return "right" end
-        if note == "D" or note == "G" or note == "A" then return "both" end
-        return "none"
     end
 
     -- Helper to probe key side (X edges)
@@ -4599,30 +4628,6 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
     csvFile:close()
     writeReport(string.format("Probed %d Y front edges", #yFrontData))
 
-    -- ========== KEY PLACEMENT ==========
-    -- Checked here, before the long side probing, so a badly placed key is fixed early.
-
-    local misplacedKeys = ProbeScripts.FindMisplacedKeys(keys, {
-        height = mc.mcCntlGetPoundVar(inst, 546),
-        front = mc.mcCntlGetPoundVar(inst, 547)
-    })
-    for _, problem in ipairs(misplacedKeys) do writeReport("KEY PLACEMENT: " .. problem) end
-
-    if #misplacedKeys > 0 and not afterTrim then
-        local result = wx.wxMessageBox(
-            "Check how these keys sit in the fixture:\n\n" .. table.concat(misplacedKeys, "\n") ..
-            "\n\nYES -> The keys are fine, keep probing\nNO  -> Stop to fix the keys, then run Probe Keys again",
-            "Key Placement", wx.wxYES_NO + wx.wxNO_DEFAULT + wx.wxICON_WARNING)
-        if result ~= wx.wxYES then
-            mc.mcCntlGcodeExecuteWait(inst, "G69")
-            writeReport("Stopped by operator to fix the key placement")
-            mc.mcCntlSetLastError(inst, "Fix the keys, then run Probe Keys again")
-            reportFile:close()
-            return false
-        end
-        writeReport("Operator accepted the key placement")
-    end
-
     -- ========== X EDGE PROBING ==========
 
     mc.mcCntlSetLastError(inst, "Probing X edges...")
@@ -4761,48 +4766,16 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
 
     -- ========== PLACEMENT VALIDATION ==========
 
-    local SHOULDER_MIN = 0.075
-    local SHOULDER_MAX = 0.500
+    -- Height against the neighboring keys, and front against all keys
+    local validationErrors = ProbeScripts.FindMisplacedKeys(keys, {
+        height = mc.mcCntlGetPoundVar(inst, 546),
+        front = mc.mcCntlGetPoundVar(inst, 547)
+    })
 
-    local validationErrors = {}
-
-    -- Shoulder placement check (all keys)
+    -- Slot check: each key's shoulders against the shape that belongs in its slot
     for _, kv in ipairs(keyValidation) do
-        local shld = keyShoulderType(kv.pianoKey)
-        local expectLeft  = (shld == "left"  or shld == "both")
-        local expectRight = (shld == "right" or shld == "both")
-
-        if expectLeft then
-            if kv.leftStep < SHOULDER_MIN then
-                table.insert(validationErrors, string.format(
-                    "SHOULDER   Key %-3d  LEFT expected but not found (step=%.4f\")",
-                    kv.pianoKey, kv.leftStep))
-            elseif kv.leftStep > SHOULDER_MAX then
-                table.insert(validationErrors, string.format(
-                    "SHOULDER   Key %-3d  LEFT width out of range (step=%.4f\")",
-                    kv.pianoKey, kv.leftStep))
-            end
-        elseif kv.leftStep > SHOULDER_MIN then
-            table.insert(validationErrors, string.format(
-                "SHOULDER   Key %-3d  LEFT shoulder unexpected (step=%.4f\")",
-                kv.pianoKey, kv.leftStep))
-        end
-
-        if expectRight then
-            if kv.rightStep < SHOULDER_MIN then
-                table.insert(validationErrors, string.format(
-                    "SHOULDER   Key %-3d  RIGHT expected but not found (step=%.4f\")",
-                    kv.pianoKey, kv.rightStep))
-            elseif kv.rightStep > SHOULDER_MAX then
-                table.insert(validationErrors, string.format(
-                    "SHOULDER   Key %-3d  RIGHT width out of range (step=%.4f\")",
-                    kv.pianoKey, kv.rightStep))
-            end
-        elseif kv.rightStep > SHOULDER_MIN then
-            table.insert(validationErrors, string.format(
-                "SHOULDER   Key %-3d  RIGHT shoulder unexpected (step=%.4f\")",
-                kv.pianoKey, kv.rightStep))
-        end
+        local problem = ProbeScripts.CheckKeySlot(kv.pianoKey, kv.leftStep, kv.rightStep)
+        if problem then table.insert(validationErrors, problem) end
     end
 
     -- Per-key rotation check: the same angle search the Fusion add-in uses for
@@ -4905,15 +4878,11 @@ function ProbeScripts.ProbeKeys(inst, afterTrim)
         valFile:write(string.format("===== Placement Validation Report =====\n"))
         valFile:write(string.format("Piano: %s  S/N: %s  Section: %s\n", params.make, params.serial, keyHalfName))
         valFile:write(string.format("Date:  %s\n\n", os.date("%Y-%m-%d %H:%M:%S")))
-        valFile:write(string.format("Thresholds: Shoulder %.3f\"-%.3f\"  Placement limits are in Keytop Settings\n\n",
-            SHOULDER_MIN, SHOULDER_MAX))
-        if #misplacedKeys + #validationErrors == 0 then
+        valFile:write("Placement limits are in Keytop Settings\n\n")
+        if #validationErrors == 0 then
             valFile:write("RESULT: PASS -- No placement errors detected.\n")
         else
-            valFile:write(string.format("RESULT: %d ERROR(S) DETECTED\n\n", #misplacedKeys + #validationErrors))
-            for _, err in ipairs(misplacedKeys) do
-                valFile:write("  !! " .. err .. "\n")
-            end
+            valFile:write(string.format("RESULT: %d ERROR(S) DETECTED\n\n", #validationErrors))
             for _, err in ipairs(validationErrors) do
                 valFile:write("  !! " .. err .. "\n")
             end

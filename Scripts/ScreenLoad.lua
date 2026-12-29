@@ -3186,7 +3186,7 @@ KEYTOP_SETTINGS = {
             {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,
              tooltip = "Make refuses keys that probe lower than this above the fixture."},
             {var = 543, label = "Highest Key Height", unit = "in", default = 0.55,
-             tooltip = "Make refuses keys that probe higher than this above the fixture.\nAbove 0.555, the second front cut gets deeper than any cut so far."}
+             tooltip = "Make refuses keys that probe higher than this above the fixture.\nFronts of keys over about 0.555 are cut in three depths."}
         }
     },
     {
