@@ -5555,11 +5555,19 @@ function ProbeScripts.FinalKeytopShaping(inst)
         {type = "choice", key = "fileSelection", label = "Shaping File",
          options = fileOptions,
          default = 0, persist = false,  -- always open on Auto-detect; list order shifts as files are added
-         tooltip = "Select Auto-detect or choose a specific file"}
+         tooltip = "Select Auto-detect or choose a specific file"},
+        -- For R&D. Remove these two fields and oneKey below for production.
+        {type = "checkbox", key = "shapeOneKey", label = "Shape one key only",
+         default = 0, persist = false,
+         tooltip = "Runs every pass on one key. The half isn't marked as shaped."},
+        {type = "number", key = "keyNumber", label = "Key number (1-88)",
+         default = 1, persist = false, isInteger = true, min = 1, max = 88,
+         validateMsg = "Must be between 1-88"}
     }
 
     local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping", {width = 450})
     if not params then return end
+    local oneKey = params.shapeOneKey and math.floor(params.keyNumber) or nil
 
     -- Cancel any existing G68 rotation
     mc.mcCntlGcodeExecuteWait(inst, "G69")
@@ -6118,8 +6126,8 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- ========== MAKE THE TOOLPATH ==========
 
     -- The half's own file is made again from its data as it is now, so an outdated one is
-    -- never cut. Any other file the operator picked is used as it is.
-    if shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
+    -- never cut. Any other file the operator picked is used as it is. One key always gets a new file.
+    if oneKey or shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
         local KeyJob = dofile("C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\KeyJob.lua")
 
         local questions = KeyJob.questions(pianoFolder)
@@ -6133,7 +6141,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             end
         end
 
-        local problem = KeyJob.makeToolpath(pianoFolder)
+        local problem = KeyJob.makeToolpath(pianoFolder, false, oneKey)
         if problem then
             wx.wxMessageBox(string.format("The toolpath for %s can't be made, so nothing will be cut.\n\n%s", pianoFolder, problem),
                 "No Toolpath", wx.wxOK + wx.wxICON_ERROR)
@@ -6141,6 +6149,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             mc.mcCntlGcodeExecuteWait(inst, "G69")
             return false
         end
+        if oneKey then shapingFilePath = KeyJob.ONE_KEY_FILE end
         writeReport("Toolpath made from the current probe data")
     end
 
@@ -6210,7 +6219,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
     end
 
     -- Update the piano's log file (after marker created so we can log success)
-    writeReport(string.format("===== Final Shaping Started ====="))
+    writeReport(oneKey and string.format("===== Single Key Shaping Started ===== key %d", oneKey) or "===== Final Shaping Started =====")
     writeReport(string.format("Fixture ID: %d", fixtureID))
     writeReport(string.format("Section: %s", keySection or "Unknown"))
     writeReport(string.format("G-code file: %s", shapingFilePath))
