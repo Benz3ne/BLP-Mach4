@@ -84,6 +84,9 @@ local ANGLE_LIMIT = 1.5         -- degrees
 local SMALLEST_GAP = 0.70       -- between two keys; the front finish tools need this much
 local SHOULDER_RANGE = {1.0, 2.5}
 
+-- When only one key is cut, how far every tool stays from the finished size of the keys beside it
+local NEIGHBOR_CLEARANCE = 0.080
+
 -- What a finish may be set to: some room around the usual presets, so a slipped decimal is refused.
 local CHAMFER_RANGE = {0.005, 0.030}
 local LIP_FILLET_RANGE = {0.020, 0.150}
@@ -237,9 +240,18 @@ local function sidePath(key, side, offset, shoulderLength, lipRadius, clearance)
     return place(size, side == "left" and path or mirrored(path))
 end
 
+-- Where a cut starts and ends in X: the ends of the fixture, or just short of the neighbors when
+-- only one key is cut
+local function cutEnds(job, cut)
+    local reach = cut.diameter / 2 + NEIGHBOR_CLEARANCE
+    return job.leftNeighborX and job.leftNeighborX + reach or cut.startX,
+        job.rightNeighborX and job.rightNeighborX - reach or cut.endX
+end
+
 -- One line around every key, joined across the gaps at the back
 local function snake(job, cut, offset, clearance)
-    local path = {point(cut.startX, cut.backY)}
+    local startX, endX = cutEnds(job, cut)
+    local path = {point(startX, cut.backY)}
     local function side(key, name)
         local whole = sidePath(key, name, offset, job.shoulderLength, job.lipFillet, clearance)
         local _, front = splitAtY(roundCorners(whole, cut.cornerRadius), cut.backY)
@@ -250,7 +262,7 @@ local function snake(job, cut, offset, clearance)
         append(path, left)
         append(path, reversed(right))
     end
-    table.insert(path, point(cut.endX, cut.backY))
+    table.insert(path, point(endX, cut.backY))
     return path
 end
 
@@ -331,6 +343,7 @@ end
 -- turning clockwise. The first loop ramps down into the plastic.
 local function topRough(program, job)
     local cut = CUTS.topRough
+    local startX, endX = cutEnds(job, cut)
     local cutZ = job.keyHeight + cut.above
     local rampZ = job.keyHeight + PLASTIC + 0.020
     local frontY = cut.frontY + frontShift
@@ -380,8 +393,8 @@ local function topRough(program, job)
         local leftStep = leftKey and leftKey.size.rightStep or 0
         local rightStep = rightKey and rightKey.size.leftStep or 0
         local function walls(inset, shoulderLength)
-            return wall(leftKey, "right", cut.offset, inset, cut.startX + inset, shoulderLength),
-                wall(rightKey, "left", cut.offset, inset, cut.endX - inset, shoulderLength)
+            return wall(leftKey, "right", cut.offset, inset, startX + inset, shoulderLength),
+                wall(rightKey, "left", cut.offset, inset, endX - inset, shoulderLength)
         end
 
         -- How many loops fit, and where the wide part of the gap begins
@@ -527,6 +540,7 @@ end
 -- so the tool always cuts conventionally. It returns through the space it has just cleared.
 local function frontRough(program, job)
     local cut = CUTS.frontRough
+    local startX, endX = cutEnds(job, cut)
     local reach = cut.diameter / 2 + cut.stockToLeave
     local startY, firstY, lastY = cut.startY + frontShift, cut.firstY + frontShift, cut.lastY + frontShift
 
@@ -541,8 +555,8 @@ local function frontRough(program, job)
     for gap = 0, #job.keys do
         local leftKey, rightKey = job.keys[gap], job.keys[gap + 1]
         local function rowEnds(y)
-            return leftKey and limit(leftKey, "right", y) or cut.startX,
-                rightKey and limit(rightKey, "left", y) or cut.endX
+            return leftKey and limit(leftKey, "right", y) or startX,
+                rightKey and limit(rightKey, "left", y) or endX
         end
         local rows = math.ceil((lastY - firstY) / cut.stepover)
         local firstX = rowEnds(firstY) + (firstY - startY) / 2
@@ -635,20 +649,21 @@ end
 -- Undercuts the front along the whole keyboard
 local function underpass(program, job)
     local cut = CUTS.underpass
+    local startX, endX = cutEnds(job, cut)
     local lead, z = cut.lead, cut.bottomZ
     for i, passY in ipairs(cut.passY) do
         local y = passY + frontShift
-        local top = point(cut.startX, y - 3 * lead)
+        local top = point(startX, y - 3 * lead)
         if i == 1 then program.start(cut, top) else program.rapid(top.x, top.y) end
         program.rapidZ(job.keyHeight + cut.retract)
         program.feedZ(z + lead, cut.plungeFeed)
-        program.follow(dip(top, point(cut.startX, y - 2 * lead), z + lead, z), cut.feed)
+        program.follow(dip(top, point(startX, y - 2 * lead), z + lead, z), cut.feed)
         program.follow({
-            point(cut.startX, y - lead),
-            point(cut.startX + lead, y, {x = cut.startX + lead, y = y - lead, ccw = false}),
-            point(cut.endX - lead, y),
-            point(cut.endX, y - lead, {x = cut.endX - lead, y = y - lead, ccw = false}),
-            point(cut.endX, y - 3 * lead),
+            point(startX, y - lead),
+            point(startX + lead, y, {x = startX + lead, y = y - lead, ccw = false}),
+            point(endX - lead, y),
+            point(endX, y - lead, {x = endX - lead, y = y - lead, ccw = false}),
+            point(endX, y - 3 * lead),
         }, cut.feed)
         program.rapidZ(job.keyHeight + cut.retract)
     end
@@ -707,15 +722,35 @@ end
 
 -- ---------- The whole file ----------
 
+-- The same job with only one key to cut, and how far the finished keys beside it reach
+local function oneKeyJob(job)
+    local result = setmetatable({}, {__index = job})
+    for position, key in ipairs(job.keys) do
+        if key.number == job.onlyKey then
+            result.keys = {key}
+            local left, right = job.keys[position - 1], job.keys[position + 1]
+            for _, p in ipairs(left and sidePath(left, "right", 0, job.shoulderLength, 0) or {}) do
+                result.leftNeighborX = math.max(result.leftNeighborX or p.x, p.x)
+            end
+            for _, p in ipairs(right and sidePath(right, "left", 0, job.shoulderLength, 0) or {}) do
+                result.rightNeighborX = math.min(result.rightNeighborX or p.x, p.x)
+            end
+        end
+    end
+    return result
+end
+
 -- job = {
 --     half = "Lower" or "Upper",
 --     keys = the half's 26 white keys in order, each with number and size = {x, angle, width, leftStep, rightStep},
 --     keyHeight, lowestKeyHeight, highestKeyHeight, shoulderLength, edgeChamfer, lipFillet,
---     frontTrimY = where this half's fronts were trimmed
+--     frontTrimY = where this half's fronts were trimmed,
+--     onlyKey = the number of the one key to cut, or nil for all of them
 -- }
 -- Returns the G-code as text.
 function KeyToolpaths.build(job)
     frontShift = job.frontTrimY - FRONT_TRIM_Y
+    if job.onlyKey then job = oneKeyJob(job) end
     local program = newProgram(job)
     program.add("(%s SHAPING)", job.half:upper())
     program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f)",
