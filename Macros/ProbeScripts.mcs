@@ -6195,7 +6195,8 @@ function ProbeScripts.FinalKeytopShaping(inst)
     end
 
     local tempDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp"
-    local queuedFilePath = tempDir .. "\\FinalShapingWithBlowOff.tap"
+    -- The Key Cutting page follows FinalShapingWithBlowOff.tap as the whole half's file
+    local queuedFilePath = tempDir .. (oneKey and "\\OneKeyWithBlowOff.tap" or "\\FinalShapingWithBlowOff.tap")
     local tempFile = io.open(queuedFilePath, "w")
     if not tempFile then
         wx.wxMessageBox("Failed to create shaping G-code file with blow-off.", "Error", wx.wxOK + wx.wxICON_ERROR)
