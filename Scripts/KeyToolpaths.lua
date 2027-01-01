@@ -2,8 +2,8 @@
 -- Works out the shaping toolpaths for one half of the keyboard and writes the
 -- .tap file that Final Keytop Shaping (M211) runs. This replaces Fusion 360.
 --
--- Everything that sets how a pass cuts is in CUTS below. To change a feed, speed,
--- depth or offset, change it there, then press Make again.
+-- Everything that sets how a pass cuts is in CUTS below. The numbers listed in SETTINGS come from
+-- the Keytop Settings window and replace the ones in CUTS.
 --
 -- This file never moves the machine. It uses plain Lua only, so it can be tested
 -- away from the machine.
@@ -75,6 +75,41 @@ local CUTS = {
         bottomZ = -0.635, passY = {-1.6631, -1.6131}, startX = 0.1741, endX = 45.7461,
         lead = 0.0984, retract = 0.27, clearance = 0.67},
 }
+
+-- What can be changed in the Keytop Settings window (ScreenLoad.lua): the pound variable each one
+-- is kept in, its name there, and what it may be set to, so a slipped decimal is refused.
+KeyToolpaths.SETTINGS = {
+    topDepth = {var = 573, label = "Keytop Cut Depth", range = {0.020, 0.080}},
+    topStock = {var = 574, label = "Top Rough Stock", range = {0.005, 0.030}},
+    frontStock = {var = 575, label = "Front Rough Stock", range = {0.005, 0.030}},
+    frontStep = {var = 576, label = "Front Rough Step", range = {0.010, 0.040}},
+    topRoughFeed = {var = 577, label = "Top Rough Feed", range = {10, 150}},
+    topFinishFeed = {var = 578, label = "Top Finish Feed", range = {10, 150}},
+    cornerFeed = {var = 579, label = "Corner Feed", range = {5, 80}},
+    chamferFeed = {var = 580, label = "Chamfer Feed", range = {10, 150}},
+    frontRoughFeed = {var = 581, label = "Front Rough Feed", range = {5, 80}},
+    frontFinishFeed = {var = 582, label = "Front Finish Feed", range = {5, 80}},
+    underpassFeed = {var = 583, label = "Underpass Feed", range = {10, 150}},
+}
+
+-- Puts the chosen settings into CUTS
+local function applySettings(settings)
+    for _, cut in ipairs({CUTS.topRough, CUTS.topFinish, CUTS.cornerRough, CUTS.corners}) do
+        cut.above = -settings.topDepth
+    end
+    CUTS.topRough.offset = CUTS.topRough.diameter / 2 + settings.topStock
+    CUTS.frontRough.stockToLeave = settings.frontStock
+    CUTS.frontRough.stepover = settings.frontStep
+    CUTS.topRough.feed = settings.topRoughFeed
+    CUTS.topFinish.feed = settings.topFinishFeed
+    CUTS.cornerRough.feed = settings.cornerFeed
+    CUTS.corners.feed = settings.cornerFeed
+    CUTS.chamfer.feed = settings.chamferFeed
+    CUTS.frontRough.feed = settings.frontRoughFeed
+    CUTS.frontLeft.feed = settings.frontFinishFeed
+    CUTS.frontRight.feed = settings.frontFinishFeed
+    CUTS.underpass.feed = settings.underpassFeed
+end
 
 -- What a real key measures. Anything outside means the probing went wrong,
 -- and cutting it would reach into the next key.
@@ -716,6 +751,12 @@ function KeyToolpaths.finishProblems(job)
     check("edge chamfer", job.edgeChamfer, CHAMFER_RANGE)
     check("front corner radius", job.lipFillet, LIP_FILLET_RANGE)
     check("front trim Y", job.frontTrimY, FRONT_TRIM_RANGE)
+    for name, setting in pairs(KeyToolpaths.SETTINGS) do
+        if not within(job.settings[name], setting.range) then
+            table.insert(problems, string.format("%s is set to %g. It must be from %g to %g.",
+                setting.label, job.settings[name], setting.range[1], setting.range[2]))
+        end
+    end
     return problems
 end
 
@@ -745,16 +786,18 @@ end
 --     keys = the half's 26 white keys in order, each with number and size = {x, angle, width, leftStep, rightStep},
 --     keyHeight, lowestKeyHeight, highestKeyHeight, shoulderLength, edgeChamfer, lipFillet,
 --     frontTrimY = where this half's fronts were trimmed,
+--     settings = a value for each name in SETTINGS,
 --     onlyKey = the number of the one key to cut, or nil for all of them
 -- }
 -- Returns the G-code as text.
 function KeyToolpaths.build(job)
     frontShift = job.frontTrimY - FRONT_TRIM_Y
+    applySettings(job.settings)
     if job.onlyKey then job = oneKeyJob(job) end
     local program = newProgram(job)
     program.add("(%s SHAPING)", job.half:upper())
-    program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f)",
-        job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet, job.frontTrimY)
+    program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f DEPTH=%.4f)",
+        job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet, job.frontTrimY, job.settings.topDepth)
     for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer, CUTS.topRough,
         CUTS.cornerRough, CUTS.corners, CUTS.frontRough, CUTS.underpass, CUTS.topFinish}) do
         program.add("(T%d D=%g - %s)", cut.tool, cut.diameter, cut.kind)
