@@ -3692,9 +3692,10 @@ end
 
 
 -- ========== TRIM SETUP ==========
--- Which half was probed last, and where its fixture is. ScreenLoad.lua deletes this file when the
--- front vacuum turns off or Mach4 restarts, because the fixture and keys may have moved. The trim
--- then finds the fixture again. The key heights stay in the half's own files.
+-- Which half was probed last (by Probe, Trim or Shape), and where its fixture is. ScreenLoad.lua
+-- deletes this file when the front vacuum turns off or Mach4 restarts, because the fixture and keys
+-- may have moved. The trim then finds the fixture again, and Shape can't skip probing. The key
+-- heights stay in the half's own files.
 local PROBE_AGAIN = "Operator will fix the keys and probe again"  -- in a half's report when NO was chosen
 local TRIM_SETUP_FILE = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt"
 
@@ -5466,112 +5467,9 @@ end
 
 
 
-function ProbeScripts.FinalKeytopShaping(inst)
-    if not ProbeScripts.CheckProbePositions(inst) then return end
-
-    -- Check probe deployment first
-    if not ProbeScripts.CheckProbeDeployed(inst) then return end
-
-    -- Check that user is on GCode tab (not MDI)
-    local tabCheckOk, tabResult = pcall(function()
-        local tab1 = scr.GetProperty("nbGCodeMDI1", "Current Tab")
-        local tab2 = scr.GetProperty("nbGCodeMDI2", "Current Tab")
-        return tonumber(tab1) ~= 1 and tonumber(tab2) ~= 1  -- the production screen has neither tab
-    end)
-
-    if tabCheckOk and not tabResult then
-        wx.wxMessageBox("Please switch to the GCode tab before running Final Keytop Shaping.\n\nThe MDI tab is currently active.",
-            "Wrong Tab", wx.wxOK + wx.wxICON_WARNING)
-        return
-    end
-
-    -- Check front vacuum is on (OUTPUT6)
-    local vacFrontHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)
-    local vacFrontState = mc.mcSignalGetState(vacFrontHandle)
-    if vacFrontState ~= 1 then
-        wx.wxMessageBox("Front vacuum must be ON before running Final Keytop Shaping.\n\nPlease turn on the front vacuum and try again.",
-            "Vacuum Required", wx.wxOK + wx.wxICON_WARNING)
-        return
-    end
-
-    -- Check dust collection automation is enabled (OUTPUT50 = dustAuto, OUTPUT52 = bootAuto)
-    local dustAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT50)
-    local dustAutoState = mc.mcSignalGetState(dustAutoHandle)
-    local bootAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT52)
-    local bootAutoState = mc.mcSignalGetState(bootAutoHandle)
-
-    if dustAutoState ~= 1 or bootAutoState ~= 1 then
-        local missing = {}
-        if dustAutoState ~= 1 then table.insert(missing, "Dust Collect Auto") end
-        if bootAutoState ~= 1 then table.insert(missing, "Dust Boot Auto") end
-
-        local result = wx.wxMessageBox(
-            "The following automation settings are not enabled:\n\n• " .. table.concat(missing, "\n• ") ..
-            "\n\nIt is recommended to enable these before running Final Shaping.\n\nContinue anyway?",
-            "Automation Warning", wx.wxYES_NO + wx.wxICON_WARNING)
-
-        if result ~= wx.wxYES then
-            return
-        end
-    end
-
-    mc.mcCntlGcodeExecuteWait(inst, "G55")
-
-    -- Scan for available shaping files to populate dropdown
-    local logsDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs"
-    local availableFiles = {}
-    local fileOptions = {"Auto-detect from fixture"}
-
-    -- Search through piano folders for shaping files
-    local handle = io.popen('dir "' .. logsDir .. '" /b /ad /o-d 2>nul')
-    local folders = handle:read("*a")
-    handle:close()
-
-    for folderName in folders:gmatch("[^\r\n]+") do
-        local folderPath = logsDir .. "\\" .. folderName
-        -- Look for shaping .tap files (named {piano_id}.tap where piano_id ends in _Upper or _Lower)
-        local fileHandle = io.popen('dir "' .. folderPath .. '\\*.tap" /b /o-d 2>nul')
-        local files = fileHandle:read("*a")
-        fileHandle:close()
-
-        for fileName in files:gmatch("[^\r\n]+") do
-            -- Include files containing _Upper or _Lower anywhere (covers variants like _front_only)
-            if fileName:match("_Upper") or fileName:match("_Lower") then
-                local displayName = fileName:gsub("%.tap$", "")
-                table.insert(fileOptions, displayName)
-                table.insert(availableFiles, {
-                    folder = folderName,
-                    file = fileName,
-                    path = folderPath .. "\\" .. fileName
-                })
-            end
-        end
-    end
-
-    -- Show dialog with dropdown of available files
-    local fields = {
-        {type = "instructions",
-         text = "Select shaping G-code file to run.\nAuto-detect will probe the fixture ID and find the matching file."},
-        {type = "choice", key = "fileSelection", label = "Shaping File",
-         options = fileOptions,
-         default = 0, persist = false,  -- always open on Auto-detect; list order shifts as files are added
-         tooltip = "Select Auto-detect or choose a specific file"},
-        -- For R&D. Remove these two fields and oneKey below for production.
-        {type = "checkbox", key = "shapeOneKey", label = "Shape one key only",
-         default = 0, persist = false,
-         tooltip = "Runs every pass on one key. The half isn't marked as shaped."},
-        {type = "number", key = "keyNumber", label = "Key number (1-88)",
-         default = 1, persist = false, isInteger = true, min = 1, max = 88,
-         validateMsg = "Must be between 1-88"}
-    }
-
-    local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping", {width = 450})
-    if not params then return end
-    local oneKey = params.shapeOneKey and math.floor(params.keyNumber) or nil
-
-    -- Cancel any existing G68 rotation
-    mc.mcCntlGcodeExecuteWait(inst, "G69")
-
+-- Finds the fixture with T1 before the shaping: sets G55 and G68 from its two bores, reads its ID
+-- and checks the height of the new keytops. Returns the fixture ID and the rotation, or false.
+local function ProbeForShaping(inst, logsDir, folders, writeReport)
     -- Config
     local SINGLE_TAP_FEEDRATE = 40  -- IPM for single tap probes
     local BORE_SEPARATION = 46.0  -- inches between calibration bores
@@ -5584,21 +5482,6 @@ function ProbeScripts.FinalKeytopShaping(inst)
     local centeringHeightMachine  -- bore centering height in machine coords
     local calibrationOffsets = {}  -- single-tap calibration offsets
     local fixtureID = nil  -- detected fixture ID
-    local reportFile = nil
-    local reportMessages = {}
-
-    -- Helper function to write to report (buffers until file is opened)
-    local function writeReport(message)
-        local timestamp = os.date("%Y-%m-%d %H:%M:%S")
-        local formattedMsg = string.format("[%s] %s\n", timestamp, message)
-        table.insert(reportMessages, formattedMsg)
-        if reportFile then
-            reportFile:write(formattedMsg)
-            reportFile:flush()
-        end
-    end
-
-    writeReport("===== Final Keytop Shaping Started =====")
 
     -- Helper function for bore center probing
     local function probeBoreCenter(boreName)
@@ -5811,7 +5694,6 @@ function ProbeScripts.FinalKeytopShaping(inst)
     end
 
     if not ProbeScripts.CheckBoreRegistration(inst, "Final Keytop Shaping", xDifference, rightSurfaceZ, refSeparation, writeReport) then
-        if reportFile then reportFile:close() end
         return false
     end
 
@@ -6034,6 +5916,157 @@ function ProbeScripts.FinalKeytopShaping(inst)
         end
     end
 
+    return fixtureID, angleDegrees
+end
+
+function ProbeScripts.FinalKeytopShaping(inst)
+    if not ProbeScripts.CheckProbePositions(inst) then return end
+    ProbeScripts.StopIfNotHomed(inst)
+
+    -- Check that user is on GCode tab (not MDI)
+    local tabCheckOk, tabResult = pcall(function()
+        local tab1 = scr.GetProperty("nbGCodeMDI1", "Current Tab")
+        local tab2 = scr.GetProperty("nbGCodeMDI2", "Current Tab")
+        return tonumber(tab1) ~= 1 and tonumber(tab2) ~= 1  -- the production screen has neither tab
+    end)
+
+    if tabCheckOk and not tabResult then
+        wx.wxMessageBox("Please switch to the GCode tab before running Final Keytop Shaping.\n\nThe MDI tab is currently active.",
+            "Wrong Tab", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
+
+    -- Check front vacuum is on (OUTPUT6)
+    local vacFrontHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)
+    local vacFrontState = mc.mcSignalGetState(vacFrontHandle)
+    if vacFrontState ~= 1 then
+        wx.wxMessageBox("Front vacuum must be ON before running Final Keytop Shaping.\n\nPlease turn on the front vacuum and try again.",
+            "Vacuum Required", wx.wxOK + wx.wxICON_WARNING)
+        return
+    end
+
+    -- Check dust collection automation is enabled (OUTPUT50 = dustAuto, OUTPUT52 = bootAuto)
+    local dustAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT50)
+    local dustAutoState = mc.mcSignalGetState(dustAutoHandle)
+    local bootAutoHandle = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT52)
+    local bootAutoState = mc.mcSignalGetState(bootAutoHandle)
+
+    if dustAutoState ~= 1 or bootAutoState ~= 1 then
+        local missing = {}
+        if dustAutoState ~= 1 then table.insert(missing, "Dust Collect Auto") end
+        if bootAutoState ~= 1 then table.insert(missing, "Dust Boot Auto") end
+
+        local result = wx.wxMessageBox(
+            "The following automation settings are not enabled:\n\n• " .. table.concat(missing, "\n• ") ..
+            "\n\nIt is recommended to enable these before running Final Shaping.\n\nContinue anyway?",
+            "Automation Warning", wx.wxYES_NO + wx.wxICON_WARNING)
+
+        if result ~= wx.wxYES then
+            return
+        end
+    end
+
+    mc.mcCntlGcodeExecuteWait(inst, "G55")
+
+    -- Scan for available shaping files to populate dropdown
+    local logsDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs"
+    local availableFiles = {}
+    local fileOptions = {"Auto-detect from fixture"}
+
+    -- Search through piano folders for shaping files
+    local handle = io.popen('dir "' .. logsDir .. '" /b /ad /o-d 2>nul')
+    local folders = handle:read("*a")
+    handle:close()
+
+    for folderName in folders:gmatch("[^\r\n]+") do
+        local folderPath = logsDir .. "\\" .. folderName
+        -- Look for shaping .tap files (named {piano_id}.tap where piano_id ends in _Upper or _Lower)
+        local fileHandle = io.popen('dir "' .. folderPath .. '\\*.tap" /b /o-d 2>nul')
+        local files = fileHandle:read("*a")
+        fileHandle:close()
+
+        for fileName in files:gmatch("[^\r\n]+") do
+            -- Include files containing _Upper or _Lower anywhere (covers variants like _front_only)
+            if fileName:match("_Upper") or fileName:match("_Lower") then
+                local displayName = fileName:gsub("%.tap$", "")
+                table.insert(fileOptions, displayName)
+                table.insert(availableFiles, {
+                    folder = folderName,
+                    file = fileName,
+                    path = folderPath .. "\\" .. fileName
+                })
+            end
+        end
+    end
+
+    -- Show dialog with dropdown of available files
+    local fields = {
+        {type = "instructions",
+         text = "Select shaping G-code file to run.\nAuto-detect will probe the fixture ID and find the matching file."},
+        {type = "choice", key = "fileSelection", label = "Shaping File",
+         options = fileOptions,
+         default = 0, persist = false,  -- always open on Auto-detect; list order shifts as files are added
+         tooltip = "Select Auto-detect or choose a specific file"},
+        {type = "checkbox", key = "skipProbing", label = "Skip probing",
+         default = 0, persist = false,
+         tooltip = "Cuts from the fixture position that was probed last, without probing the bores, the fixture ID or the keytop heights. Only works while the front vacuum has stayed on."},
+        -- For R&D. Remove these two fields and oneKey below for production.
+        {type = "checkbox", key = "shapeOneKey", label = "Shape one key only",
+         default = 0, persist = false, onChange = true,
+         tooltip = "Runs every pass on one key. The half isn't marked as shaped."},
+        {type = "number", key = "keyNumber", label = "Key number (1-88)",
+         default = 1, persist = false, isInteger = true, min = 1, max = 88, enableIf = "shapeOneKey",
+         validateMsg = "Must be between 1-88"}
+    }
+
+    local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping", {width = 450})
+    if not params then return end
+    local oneKey = params.shapeOneKey and math.floor(params.keyNumber) or nil
+
+    local savedPosition = nil
+    if params.skipProbing then
+        savedPosition = ReadTrimSetup(inst)
+        if not savedPosition then
+            wx.wxMessageBox("Probing can't be skipped this time.\n\nSince the last probe, the front vacuum was turned off, Mach4 was closed, or G55 was set again, so the fixture may have moved.\n\n" ..
+                "Run Shape once with \"Skip probing\" unticked. After that you can skip it while the vacuum stays on.",
+                "Probing Needed", wx.wxOK + wx.wxICON_WARNING)
+            return
+        end
+    else
+        ProbeScripts.CheckProbeDeployed(inst)
+        if mc.mcToolGetCurrent(inst) ~= 1 then return end
+    end
+
+    -- Cancel any existing G68 rotation
+    mc.mcCntlGcodeExecuteWait(inst, "G69")
+
+    local reportFile = nil
+    local reportMessages = {}
+
+    -- Helper function to write to report (buffers until file is opened)
+    local function writeReport(message)
+        local timestamp = os.date("%Y-%m-%d %H:%M:%S")
+        local formattedMsg = string.format("[%s] %s\n", timestamp, message)
+        table.insert(reportMessages, formattedMsg)
+        if reportFile then
+            reportFile:write(formattedMsg)
+            reportFile:flush()
+        end
+    end
+
+    writeReport("===== Final Keytop Shaping Started =====")
+
+    local fixtureID, rotation
+    if savedPosition then
+        rotation = savedPosition.rotation
+        SetZAboveFixture(inst, savedPosition, 0)
+        mc.mcCntlGcodeExecuteWait(inst, string.format("G68 X0 Y0 R%.4f", rotation))
+        writeReport(string.format("Probing skipped -- using the saved fixture position of %s, G68 rotation %.4f degrees", savedPosition.piano, rotation))
+    else
+        fixtureID, rotation = ProbeForShaping(inst, logsDir, folders, writeReport)
+        if not fixtureID then return false end
+    end
+
     -- ========== FIND SHAPING FILE ==========
 
     local shapingFilePath = nil
@@ -6042,7 +6075,12 @@ function ProbeScripts.FinalKeytopShaping(inst)
     local pianoFolder = nil
     local keySection = nil  -- "Upper" or "Lower"
 
-    if params.fileSelection == 0 then
+    if params.fileSelection == 0 and savedPosition then
+        pianoFolder = savedPosition.piano
+        keySection = pianoFolder:match("_(%a+)$")
+        shapingFilePath = logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap"
+
+    elseif params.fileSelection == 0 then
         -- Auto-detect: search log files for matching fixture ID
         mc.mcCntlSetLastError(inst, "Searching for fixture ID in logs...")
 
@@ -6122,6 +6160,9 @@ function ProbeScripts.FinalKeytopShaping(inst)
             return false
         end
     end
+
+    -- The next Shape can skip probing while the fixture stays where it is
+    if not savedPosition then SaveTrimSetup(inst, pianoFolder, rotation) end
 
     -- ========== MAKE THE TOOLPATH ==========
 
@@ -6221,7 +6262,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
     -- Update the piano's log file (after marker created so we can log success)
     writeReport(oneKey and string.format("===== Single Key Shaping Started ===== key %d", oneKey) or "===== Final Shaping Started =====")
-    writeReport(string.format("Fixture ID: %d", fixtureID))
+    if fixtureID then writeReport(string.format("Fixture ID: %d", fixtureID)) end
     writeReport(string.format("Section: %s", keySection or "Unknown"))
     writeReport(string.format("G-code file: %s", shapingFilePath))
     writeReport(string.format("Queued (with blow-off + park): %s", queuedFilePath))

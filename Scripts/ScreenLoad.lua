@@ -3804,42 +3804,15 @@ function ShowDialogScreen(inst)
     
     -- Trigger all field updates
     local function triggerUpdates()
-        -- Handle enableIf conditions
+        -- enableIf names the checkbox that has to be ticked for this field to be used
         for _, field in ipairs(fields) do
-            if field.enableIf and controls[field.key] then
-                -- Request callback from macro side
-                local hCallback = mc.mcRegGetHandle(inst, "iRegs0/DialogCallback")
-                local hCallbackType = mc.mcRegGetHandle(inst, "iRegs0/DialogCallbackType")
-                local hCallbackData = mc.mcRegGetHandle(inst, "iRegs0/DialogCallbackData")
-                local hCallbackResult = mc.mcRegGetHandle(inst, "iRegs0/DialogCallbackResult")
-                
-                -- Serialize control values for callback
-                local controlValues = {}
-                for k, v in pairs(controls) do
-                    if type(v.GetValue) == "function" then
-                        controlValues[k] = v:GetValue()
-                    elseif v.GetValue then
-                        controlValues[k] = v.GetValue()
-                    end
-                end
-                
-                mc.mcRegSetValueString(hCallbackType, "enableIf")
-                mc.mcRegSetValueString(hCallbackData, field.key)
-                mc.mcRegSetValue(hCallback, 1)
-                
-                -- Wait briefly for result
-                wx.wxMilliSleep(50)
-                
-                local enabled = mc.mcRegGetValue(hCallbackResult) == 1
+            if field.enableIf then
+                local enabled = controls[field.enableIf]:GetValue()
                 controls[field.key]:Enable(enabled)
-                
-                if controls[field.key .. "_label"] then
-                    controls[field.key .. "_label"]:SetForegroundColour(
-                        enabled and wx.wxBLACK or wx.wxColour(128, 128, 128))
-                end
+                controls[field.key .. "_label"]:Enable(enabled)
             end
         end
-        
+
         panel:Layout()
     end
     
