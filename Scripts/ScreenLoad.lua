@@ -3215,6 +3215,38 @@ KEYTOP_SETTINGS = {
         }
     },
     {
+        title = "Make Toolpath: Cuts",
+        settings = {
+            {var = 573, label = "Keytop Cut Depth", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T15, T19, T14 and T16 cut around the keytops (0.020 to 0.080).\nRaise it if glue is left between the keys."},
+            {var = 574, label = "Top Rough Stock", unit = "in", default = 0.010,
+             tooltip = "What T15 leaves on the sides of the keytops for T19 (0.005 to 0.030)."},
+            {var = 575, label = "Front Rough Stock", unit = "in", default = 0.013,
+             tooltip = "What T17 leaves on the fronts for T11 and T12 (0.005 to 0.030)."},
+            {var = 576, label = "Front Rough Step", unit = "in", default = 0.025,
+             tooltip = "How much T17 takes off the fronts with each row (0.010 to 0.040). Smaller is gentler but slower."}
+        }
+    },
+    {
+        title = "Make Toolpath: Feeds",
+        settings = {
+            {var = 577, label = "Top Rough Feed (T15)", unit = "ipm", default = 80,
+             tooltip = "10 to 150."},
+            {var = 578, label = "Top Finish Feed (T19)", unit = "ipm", default = 50,
+             tooltip = "10 to 150."},
+            {var = 579, label = "Corner Feed (T14, T16)", unit = "ipm", default = 40,
+             tooltip = "5 to 80. The 1/32\" bit breaks easily, so raise it in small steps."},
+            {var = 580, label = "Chamfer Feed (T13)", unit = "ipm", default = 90,
+             tooltip = "10 to 150."},
+            {var = 581, label = "Front Rough Feed (T17)", unit = "ipm", default = 40,
+             tooltip = "5 to 80. Too fast can pull the glued fronts off."},
+            {var = 582, label = "Front Finish Feed (T11, T12)", unit = "ipm", default = 35,
+             tooltip = "5 to 80. Too fast can pull the glued fronts off."},
+            {var = 583, label = "Underpass Feed (T18)", unit = "ipm", default = 100,
+             tooltip = "10 to 150."}
+        }
+    },
+    {
         title = "Shape: Glued Keytop Check",
         settings = {
             {var = 555, label = "Height Tolerance", unit = "in", default = 0.005,

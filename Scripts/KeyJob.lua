@@ -24,6 +24,11 @@ local EDGE_CHAMFER_VAR, LIP_FILLET_VAR = 566, 567
 local FRONT_TRIM_VAR = 568
 local REMOVAL_DEPTH_VAR = 544
 
+-- Every pound variable the toolpath depends on
+local TOOLPATH_SETTINGS = {LOWEST_HEIGHT_VAR, HIGHEST_HEIGHT_VAR, EDGE_CHAMFER_VAR, LIP_FILLET_VAR,
+    FRONT_TRIM_VAR, REMOVAL_DEPTH_VAR}
+for _, setting in pairs(KeyToolpaths.SETTINGS) do table.insert(TOOLPATH_SETTINGS, setting.var) end
+
 local PREVIEW = "_Preview"         -- added to a half's name for its preview file
 
 local ONE_KEY_FILE = ROOT .. "Temp\\OneKey.tap"    -- the shaping file of a single key
@@ -312,13 +317,17 @@ local function makeToolpath(folder, isPreview, onlyKey)
         return "There is no complete probe data for key " .. table.concat(missing, ", ") .. "."
     end
 
+    local settings = {}
+    for name, setting in pairs(KeyToolpaths.SETTINGS) do
+        settings[name] = mc.mcCntlGetPoundVar(inst, setting.var)
+    end
     local job = {half = folder:match("%a+$"), keys = keys, shoulderLength = sharedShoulder(folder),
         keyHeight = keyHeight(folder, isPreview),
         lowestKeyHeight = mc.mcCntlGetPoundVar(inst, LOWEST_HEIGHT_VAR),
         highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
         edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
         lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR),
-        frontTrimY = frontTrimY(readSession(folder)), onlyKey = onlyKey}
+        frontTrimY = frontTrimY(readSession(folder)), settings = settings, onlyKey = onlyKey}
 
     if not job.shoulderLength or not job.keyHeight then
         return "The probe data has no shoulder length or key height. Probe the " .. job.half .. " half again."
@@ -354,6 +363,7 @@ KeyJob.frontTrimY = frontTrimY
 KeyJob.keyHeight = keyHeight
 KeyJob.PREVIEW = PREVIEW
 KeyJob.ONE_KEY_FILE = ONE_KEY_FILE
+KeyJob.TOOLPATH_SETTINGS = TOOLPATH_SETTINGS
 KeyJob.FRONT_TRIM_Y = KeyToolpaths.FRONT_TRIM_Y
 KeyJob.questions = questions
 KeyJob.makeToolpath = makeToolpath

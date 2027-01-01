@@ -56,9 +56,6 @@ local STEPS = {
     {title = "Shape keytops",    button = "Shape", macro = "M211"},
 }
 
--- Pound variables the toolpath depends on, set in the Keytop Settings window (ScreenLoad.lua)
-local TOOLPATH_SETTINGS = {542, 543, 544, 566, 567, 568}
-
 local COLOR = {
     page = "#F0F0F0", card = "#FFFFFF", border = "#C4C8CC", text = "#1E2328", faint = "#69727B",
     blue = "#1F5FBF", green = "#1E8449", amber = "#B9770E", red = "#C0392B", gray = "#9AA3AB",
@@ -90,8 +87,7 @@ local function listPianos()
         local piano, half = folder:match("^(.*)_(%a+)$")
         if half == "Lower" or half == "Upper" then
             local base = LOGS .. folder .. "\\" .. folder
-            local newest = math.max(fileTime(base .. ".csv") or 0, fileTime(base .. "_Report.txt") or 0,
-                fileTime(base .. ".tap") or 0)
+            local newest = math.max(fileTime(base .. ".csv") or 0, fileTime(base .. "_Report.txt") or 0)
             if newest > 0 then
                 if not byName[piano] then
                     byName[piano] = {name = piano, newest = 0}
@@ -253,6 +249,7 @@ local function readHalf(piano, name)
     half.isPreview = half.probedTime and not half.trimTime and not half.shapedTime and half.toolpathState ~= "ready"
     local tapPath = base .. (half.isPreview and KeyJob.PREVIEW or "") .. ".tap"
     local tapTime = fileTime(tapPath)
+    half.isMadeHere = (readFile(base .. ".tap") or ""):find("MADE ON THIS COMPUTER", 1, true) ~= nil
     half.toolpath = tapTime and cachedToolpath(tapPath, tapTime)
 
     -- Draw the keys with the shoulder length and corner the toolpath was made with.
@@ -541,15 +538,16 @@ function KeyCutting.Panel(parent)
     end
 
     -- Makes the toolpath of each trimmed half, or the preview of one that isn't trimmed yet, again when
-    -- anything it depends on has changed. A half that has been shaped keeps the file it was cut with.
+    -- anything it depends on has changed. A shaped half keeps its file only if Fusion made it.
     -- Returns true if one was made.
     local function updateToolpaths()
         local made = false
         for name, half in pairs(halves) do
-            if half.isPreview or (half.probedTime and half.trimTime and not half.shapedTime) then
+            local isNext = half.probedTime and half.trimTime and not half.shapedTime
+            if half.isPreview or isNext or (half.shapedTime and half.isMadeHere) then
                 local other = halves[name == "Lower" and "Upper" or "Lower"]
                 local source = string.format("%s %s %s %s %s", half.folder, half.csvTime, half.trimTime,
-                    other.csvTime, other.shapedTime) .. settingValues(TOOLPATH_SETTINGS)
+                    other.csvTime, other.shapedTime) .. settingValues(KeyJob.TOOLPATH_SETTINGS)
                 if source ~= madeFrom[name] then
                     madeFrom[name] = source
                     toolpathProblems[half.folder] = KeyJob.makeToolpath(half.folder, half.isPreview)
@@ -558,7 +556,6 @@ function KeyCutting.Panel(parent)
                 end
             end
         end
-        if made then seenActivity = os.time() end       -- not something the machine did, so don't follow it
         return made and loadChangedHalves()
     end
 
