@@ -77,19 +77,19 @@ local CUTS = {
 }
 
 -- What can be changed in the Keytop Settings window (ScreenLoad.lua): the pound variable each one
--- is kept in, its name there, and what it may be set to, so a slipped decimal is refused.
+-- is kept in and its name there. There are no limits, except that a step or feed of 0 can't be cut.
 KeyToolpaths.SETTINGS = {
-    topDepth = {var = 573, label = "Keytop Cut Depth", range = {0.020, 0.080}},
-    topStock = {var = 574, label = "Top Rough Stock", range = {0.005, 0.030}},
-    frontStock = {var = 575, label = "Front Rough Stock", range = {0.005, 0.030}},
-    frontStep = {var = 576, label = "Front Rough Step", range = {0.010, 0.040}},
-    topRoughFeed = {var = 577, label = "Top Rough Feed", range = {10, 150}},
-    topFinishFeed = {var = 578, label = "Top Finish Feed", range = {10, 150}},
-    cornerFeed = {var = 579, label = "Corner Feed", range = {5, 80}},
-    chamferFeed = {var = 580, label = "Chamfer Feed", range = {10, 150}},
-    frontRoughFeed = {var = 581, label = "Front Rough Feed", range = {5, 80}},
-    frontFinishFeed = {var = 582, label = "Front Finish Feed", range = {5, 80}},
-    underpassFeed = {var = 583, label = "Underpass Feed", range = {10, 150}},
+    topDepth = {var = 573, label = "Keytop Cut Depth"},
+    topStock = {var = 574, label = "Top Rough Stock"},
+    frontStock = {var = 575, label = "Front Rough Stock"},
+    frontStep = {var = 576, label = "Front Rough Step", aboveZero = true},
+    topRoughFeed = {var = 577, label = "Top Rough Feed", aboveZero = true},
+    topFinishFeed = {var = 578, label = "Top Finish Feed", aboveZero = true},
+    cornerFeed = {var = 579, label = "Corner Feed", aboveZero = true},
+    chamferFeed = {var = 580, label = "Chamfer Feed", aboveZero = true},
+    frontRoughFeed = {var = 581, label = "Front Rough Feed", aboveZero = true},
+    frontFinishFeed = {var = 582, label = "Front Finish Feed", aboveZero = true},
+    underpassFeed = {var = 583, label = "Underpass Feed", aboveZero = true},
 }
 
 -- Puts the chosen settings into CUTS
@@ -121,10 +121,6 @@ local SHOULDER_RANGE = {1.0, 2.5}
 
 -- When only one key is cut, how far every tool stays from the finished size of the keys beside it
 local NEIGHBOR_CLEARANCE = 0.080
-
--- What a finish may be set to: some room around the usual presets, so a slipped decimal is refused.
-local CHAMFER_RANGE = {0.005, 0.030}
-local LIP_FILLET_RANGE = {0.020, 0.150}
 
 -- The finished keytop
 local DATUM_Y = -1.25           -- shoulder length and key rotation start here
@@ -382,7 +378,6 @@ local function topRough(program, job)
     local cutZ = job.keyHeight + cut.above
     local rampZ = job.keyHeight + PLASTIC + 0.020
     local frontY = cut.frontY + frontShift
-    local rampLength = (rampZ - cutZ) / math.tan(math.rad(cut.rampAngle))
 
     -- The wall on one side of a gap, from back to front. The gaps at the two ends
     -- have a key on one side only.
@@ -404,7 +399,7 @@ local function topRough(program, job)
 
     -- The first loop goes down along its first straight side, then around once and
     -- over the ramp again to level it
-    local function ramped(path)
+    local function ramped(path, rampLength)
         local share = rampLength / distance(path[1], path[2])
         local bottom = between(path[1], path[2], share)
         local result = {{x = path[1].x, y = path[1].y, z = rampZ}, {x = bottom.x, y = bottom.y, z = cutZ}}
@@ -445,6 +440,9 @@ local function topRough(program, job)
             wideFrontY = DATUM_Y + frontShift + job.shoulderLength + cut.offset
         end
         local startY = wideFrontY + innerLoops * inset + 0.100
+        -- A deep cut ramps down more steeply, so the ramp and the loops' starts still fit beside the key
+        local room = cut.backY - innerLoops * inset - cut.cornerRadius - startY - innerLoops * cut.joinLength
+        local rampLength = math.min((rampZ - cutZ) / math.tan(math.rad(cut.rampAngle)), room)
 
         local loops = {}
         for i = innerLoops, 1, -1 do
@@ -455,7 +453,7 @@ local function topRough(program, job)
             startY = startY + (i == innerLoops and rampLength or 0) + cut.joinLength
         end
         table.insert(loops, loop(leftWall, rightWall, cut.backY, frontY, startY))
-        loops[1] = ramped(loops[1])
+        loops[1] = ramped(loops[1], rampLength)
 
         local first = loops[1][1]
         if gap == 0 then
@@ -742,19 +740,14 @@ end
 -- Lists what is wrong with the chosen finish. Empty means good to cut.
 function KeyToolpaths.finishProblems(job)
     local problems = {}
-    local function check(name, value, range)
-        if not within(value, range) then
-            table.insert(problems, string.format("The %s is set to %.4f\". It must be from %.3f\" to %.3f\".",
-                name, value, range[1], range[2]))
-        end
+    if not within(job.frontTrimY, FRONT_TRIM_RANGE) then
+        table.insert(problems, string.format("The front trim Y is set to %.4f\". It must be from %.3f\" to %.3f\".",
+            job.frontTrimY, FRONT_TRIM_RANGE[1], FRONT_TRIM_RANGE[2]))
     end
-    check("edge chamfer", job.edgeChamfer, CHAMFER_RANGE)
-    check("front corner radius", job.lipFillet, LIP_FILLET_RANGE)
-    check("front trim Y", job.frontTrimY, FRONT_TRIM_RANGE)
     for name, setting in pairs(KeyToolpaths.SETTINGS) do
-        if not within(job.settings[name], setting.range) then
-            table.insert(problems, string.format("%s is set to %g. It must be from %g to %g.",
-                setting.label, job.settings[name], setting.range[1], setting.range[2]))
+        if setting.aboveZero and job.settings[name] <= 0 then
+            table.insert(problems, string.format("%s is set to %g. It must be above 0.",
+                setting.label, job.settings[name]))
         end
     end
     return problems
