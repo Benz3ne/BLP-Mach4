@@ -651,7 +651,6 @@ Probes a tool holder to measure and save pocket position.
    Stops when that fixture has no finished probe, or when NO was chosen on its probe report
 2. Sets G55 Z at the 75th percentile height minus the removal, and restores the G68 rotation
 3. Combines the trim G-code files with the blow-off (four passes, at Y-3, Y-1, Y1 and Y3) and queues them for the PLC to load and start when idle.
-   In the front file, T12 (right-hand) always cuts toward +X and T11 (left-hand) toward -X, so every pass is conventional
    It refuses a cut more than 0.25" below the highest key
 4. Moves the tops and fronts in the half's CSV to the cut surfaces, so Make and Final Keytop Shaping use the trimmed keys
 
