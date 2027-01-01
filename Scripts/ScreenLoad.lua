@@ -3217,8 +3217,14 @@ KEYTOP_SETTINGS = {
     {
         title = "Make Toolpath: Cuts",
         settings = {
-            {var = 573, label = "Keytop Cut Depth", unit = "in", default = 0.050,
-             tooltip = "How far below the trimmed wood T15, T19, T14 and T16 cut around the keytops.\nRaise it if glue is left between the keys."},
+            {var = 573, label = "Top Rough Depth (T15)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T15 cuts between the keytops.\nRaise it if glue is left between the keys."},
+            {var = 584, label = "Top Finish Depth (T19)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T19 cuts along the sides of the keytops."},
+            {var = 585, label = "Corner Rough Depth (T14)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood the 1/16\" bit cuts in the shoulder corners."},
+            {var = 586, label = "Corner Finish Depth (T16)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood the 1/32\" bit cuts in the shoulder corners. It breaks easily when it cuts deep."},
             {var = 574, label = "Top Rough Stock", unit = "in", default = 0.010,
              tooltip = "What T15 leaves on the sides of the keytops for T19."},
             {var = 575, label = "Front Rough Stock", unit = "in", default = 0.013,

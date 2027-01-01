@@ -79,7 +79,10 @@ local CUTS = {
 -- What can be changed in the Keytop Settings window (ScreenLoad.lua): the pound variable each one
 -- is kept in and its name there. There are no limits, except that a step or feed of 0 can't be cut.
 KeyToolpaths.SETTINGS = {
-    topDepth = {var = 573, label = "Keytop Cut Depth"},
+    topRoughDepth = {var = 573, label = "Top Rough Depth"},
+    topFinishDepth = {var = 584, label = "Top Finish Depth"},
+    cornerRoughDepth = {var = 585, label = "Corner Rough Depth"},
+    cornerFinishDepth = {var = 586, label = "Corner Finish Depth"},
     topStock = {var = 574, label = "Top Rough Stock"},
     frontStock = {var = 575, label = "Front Rough Stock"},
     frontStep = {var = 576, label = "Front Rough Step", aboveZero = true},
@@ -94,9 +97,10 @@ KeyToolpaths.SETTINGS = {
 
 -- Puts the chosen settings into CUTS
 local function applySettings(settings)
-    for _, cut in ipairs({CUTS.topRough, CUTS.topFinish, CUTS.cornerRough, CUTS.corners}) do
-        cut.above = -settings.topDepth
-    end
+    CUTS.topRough.above = -settings.topRoughDepth
+    CUTS.topFinish.above = -settings.topFinishDepth
+    CUTS.cornerRough.above = -settings.cornerRoughDepth
+    CUTS.corners.above = -settings.cornerFinishDepth
     CUTS.topRough.offset = CUTS.topRough.diameter / 2 + settings.topStock
     CUTS.frontRough.stockToLeave = settings.frontStock
     CUTS.frontRough.stepover = settings.frontStep
@@ -789,8 +793,8 @@ function KeyToolpaths.build(job)
     if job.onlyKey then job = oneKeyJob(job) end
     local program = newProgram(job)
     program.add("(%s SHAPING)", job.half:upper())
-    program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f DEPTH=%.4f)",
-        job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet, job.frontTrimY, job.settings.topDepth)
+    program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f)",
+        job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet, job.frontTrimY)
     for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer, CUTS.topRough,
         CUTS.cornerRough, CUTS.corners, CUTS.frontRough, CUTS.underpass, CUTS.topFinish}) do
         program.add("(T%d D=%g - %s)", cut.tool, cut.diameter, cut.kind)
