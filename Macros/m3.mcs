@@ -1,12 +1,27 @@
 function m3()
     local inst = mc.mcGetInstance()
+    if MachineLog then MachineLog.Write("Macro", "M3 start") end
+
+    local hError = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT15)
+    if mc.mcSignalGetState(hError) == 1 then
+        ProbeScripts.StopWithMessage(inst, "M3: Spindle drive reports an error - check the drive before restarting")
+    end
+
     mc.mcSpindleSetDirection(inst, 1)
 
     local h  = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT13)
     local t0 = os.clock()
     while (os.clock() - t0) < 10.0 do
-        if mc.mcSignalGetState(h) == 1 then return end
+        if mc.mcSignalGetState(h) == 1 then
+            if MachineLog then MachineLog.Write("Macro", "M3 at speed", "", "", string.format("after %.1f s", os.clock() - t0)) end
+            return
+        end
         wx.wxMilliSleep(50)
+        -- This script keeps running after Stop, so end it here
+        if mc.mcCntlGetState(inst) == mc.MC_STATE_IDLE then error("MACHINE_STOPPED", 0) end
     end
-    mc.mcCntlSetLastError(inst, "M3: Timed out waiting for Input13 HIGH")
+
+    -- This stops the program, so it can't cut with a stopped spindle
+    mc.mcSpindleSetDirection(inst, 0)
+    ProbeScripts.StopWithMessage(inst, "M3: Spindle did not reach speed in 10 seconds - program stopped")
 end

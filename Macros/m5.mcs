@@ -1,4 +1,5 @@
 function m5()
     local inst = mc.mcGetInstance()
+    if MachineLog then MachineLog.Write("Macro", "M5 spindle stop") end
     mc.mcSpindleSetDirection(inst, 0)
 end

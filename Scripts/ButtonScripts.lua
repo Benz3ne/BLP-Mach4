@@ -3,6 +3,8 @@ local inst = mc.mcGetInstance()
 
 -- Target Move Function
 function TargetMove()
+    if not RequireHomed() then return end
+
     -- Load user preferences from profile
     local lastCoordMode = mc.mcProfileGetString(inst, "TargetMove", "LastCoordMode", "work")
     local lastMoveType = mc.mcProfileGetString(inst, "TargetMove", "LastMoveType", "rapid")
@@ -285,6 +287,8 @@ end
 
 
 function LaserRaster()
+    if not RequireHomed() then return end
+
     local PROFILE_SECTION = "LaserRaster"
 
     -- Load saved settings (will be overridden by image DPI if present)

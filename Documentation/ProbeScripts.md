@@ -75,9 +75,10 @@ All functions are accessed via `ProbeScripts.FunctionName()`.
 | 392 | Last probe work position |
 | 393 | Probe success flag (0 or 1) |
 
-### System State (PV 499, 540-541, 550)
+### System State (PV 497, 499, 540-541, 550)
 | PV | Description |
 |----|-------------|
+| 497 | Probing in-progress flag, set by RunProbing. Locks the feed, rapid and spindle controls |
 | 499 | M6 tool change in-progress flag (1 = in progress, 0 = complete) |
 | 540 | Left bore X position in **machine** coordinates (keytop fixture) |
 | 541 | Left bore Y position in **machine** coordinates (keytop fixture) |
@@ -439,7 +440,7 @@ function ProbeScripts.M310_ProbeToolHeight(inst)
    - T90+: Applies tool table X/Y offsets
    - Others: Uses `ProbeXOffset` from tool table
 3. Executes G49 (cancel H offset) before probing
-4. Two-tap probe: fast (PV 530), air blast, slow (PV 531)
+4. Two-tap probe: fast (PV 530), air blast, slow (PV 531). Uses G31 (height setter signal); T1 uses G31.1 (its own signal) when PV 535 is 1
 5. Calculates height relative to spindle rim (PV 528)
 6. For T0: Sets PV 528 (establishes reference)
 7. For others: Saves to tool table, applies G43
@@ -606,14 +607,17 @@ Probes a tool holder to measure and save pocket position.
 
 ### ProbeScripts.ProbeKeys()
 
-**Comprehensive piano key probing system.** Measures white key geometry for keytop replacement.
+**Comprehensive piano key probing system.** Measures white key geometry for keytop replacement. M208 runs it once, before the trim, and every later step uses that data.
 
 **Features:**
 - Bore-based fixture alignment with G68 rotation
 - Single-tap calibration with offset compensation
 - Fixture ID detection via 10-bit binary holes
 - Auto-detect lower/upper key set from shoulder geometry
-- Per-key height measurement
+- Top and front of every key
+- One report at the end (`_ValidationReport.txt`, where each warning starts with "- " for the Key Cutting page): keys higher or lower than their neighbors, too far forward or back, or turned (limits are PV 546-548 in Keytop Settings)
+- Slot check in the same report: each key's shoulders against the shape that belongs in its slot. Keys with the same shape (such as C and F, or B and E) can't be told apart
+- The front (PV 570), sides (PV 571) and shoulders (PV 572) are probed at their own depths below that key's own top. All start at 0.15". PV 569 is the Y of the top touch
 - X edge probing at 6 Y positions with linearity analysis
 - Extra probe points when linearity threshold exceeded
 - Shoulder accessibility detection and probing
@@ -621,28 +625,37 @@ Probes a tool holder to measure and save pocket position.
 **Output:**
 - CSV file with all probe data
 - Report file with calibration info and fixture ID
+- `Temp\TrimSetup.txt` for the trim: which half was probed, and where its fixture is. ScreenLoad.lua deletes it when the front vacuum turns off, or when the screen loads with the vacuum off. The key heights stay in the logs, and the trim finds the fixture again
+
+**Changing the limits later:** `ProbeScripts.RemakeReport(folder)` writes the `_ValidationReport.txt` again from the saved data. The Key Cutting page calls it when one of `ProbeScripts.REPORT_SETTINGS` changes. The probe positions and depths (PV 569-572) and Extra Side Probes (PV 552) need a new probe run.
+
+**After the trim:** M219 runs `ProbeKeys(inst, true)`. It probes the keys again, writes its own `_AfterTrim` files, and reports how far each surface is from the main data. Nothing else uses those files.
 
 ---
 
 ### ProbeScripts.InitialKeytopTrim()
 
-**Generates and queues G-code for initial keytop surface trimming.**
+**Trims the old keytops using the ProbeKeys results (M210).** Only probes keys when "Re-probe tops first" is ticked.
 
 **Dialog Options:**
-- Top Trim Depth (inches)
-- Trim Operation: Full Trim / Top Only / Front Only
+- Remove from tops: measured from the 75th percentile of the probed tops (`ProbeScripts.TopHeightForTrim`)
+- Trim Top: untick to trim only the fronts. The removal and the re-probe are then not used, and the tops stay untrimmed in the data
+- Re-probe tops first: loads T1, measures all 26 tops again and puts them in the half's CSV. Ticked when the keys were already trimmed
+- Trim the fronts: unticked when the fronts were already trimmed
+- Extra from fronts: added to the last recorded front cut, or to Front Trim Y (PV 568) when there is none. The result must be between Y-1.24 and Y-1.14
+- Both sections of a piano share one front line. Once the other section's fronts are trimmed (`ProbeScripts.LockedFrontY`), the line is locked and the extra amount can't be entered
 
 **Process:**
-1. Performs bore alignment and G68 rotation (same as ProbeKeys)
-2. Reads fixture ID from binary holes
-3. Searches log files for matching fixture ID to get average Z height from previous ProbeKeys run
-4. Calculates trim height: `avgZ - trimDepth`
-5. Loads and modifies template G-code files, adjusting Z values
-6. Writes combined G-code to piano folder
-7. Creates deferred load marker for PLC to load file when idle
+1. Reads the ProbeKeys results. If the front vacuum was turned off, Mach4 was closed or G55 X/Y has changed since, it warns that the keys may have shifted.
+   On YES it probes the two bores and the fixture ID again (`LocateFixture`, shared with M218) and uses the last finished probe of that fixture.
+   Stops when that fixture has no finished probe, or when NO was chosen on its probe report
+2. Sets G55 Z at the 75th percentile height minus the removal, and restores the G68 rotation
+3. Combines the trim G-code files with the blow-off (four passes, at Y-3, Y-1, Y1 and Y3) and queues them for the PLC to load and start when idle.
+   It refuses a cut more than 0.25" below the highest key
+4. Moves the tops and fronts in the half's CSV to the cut surfaces, so Make and Final Keytop Shaping use the trimmed keys
 
 **Prerequisites:**
-- Must run ProbeKeys first (needs average Z height from log)
+- Must run ProbeKeys first
 - Front vacuum must be ON
 - Must be on GCode tab (not MDI)
 

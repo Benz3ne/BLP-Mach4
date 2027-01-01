@@ -26,6 +26,9 @@ local DEPS = _G.ROOT .. "\\Dependencies"
 package.path = DEPS .. "\\?.txt;" .. DEPS .. "\\?.lua;" .. package.path
 dofile(_G.ROOT .. "\\ButtonScripts.lua")
 
+-- Machine log. pcall: the screen must still load if the logger can't.
+pcall(dofile, _G.ROOT .. "\\MachineLog.lua")
+
 
 
 state = {}  -- Used by SyncMPG() for axis_rates and mpg0_inc tracking
@@ -89,6 +92,11 @@ end,
             CycleStop()
         end
     end
+end,
+
+[mc.OSIG_OUTPUT6] = function(state)
+    -- Front vacuum off: the fixture can move, so the trim must find it again from its bores
+    if state == 0 then ClearTrimSetup() end
 end,
 
 [mc.OSIG_JOG_CONT] = function (state)
@@ -714,7 +722,7 @@ function CycleStop()
     }
 
     local state = mc.mcCntlGetState(inst)
-    local wasMoving = not notMovingStates[state]
+    local stillBefore = mc.mcCntlIsStill(inst)
 
     mc.mcCntlCycleStop(inst);
     mc.mcSpindleSetDirection(inst, 0);
@@ -724,6 +732,9 @@ function CycleStop()
 
     -- Wait for cycle stop to take effect before reset
     wx.wxMilliSleep(50)
+    -- A script can be running (e.g. waiting on a dialog) with the axes standing still
+    local stayedStill = stillBefore == 1 and mc.mcCntlIsStill(inst) == 1
+    local wasMoving = not notMovingStates[state] and not stayedStill
     mc.mcCntlMachineStateClear(inst)
     mc.mcCntlReset(inst)
 
@@ -764,11 +775,42 @@ function RunWithPLC(func)
     coroutine.resume(wait)
 end
 
+function AllAxesHomed()
+    return mc.mcAxisIsHomed(inst, mc.X_AXIS) == 1
+       and mc.mcAxisIsHomed(inst, mc.Y_AXIS) == 1
+       and mc.mcAxisIsHomed(inst, mc.Z_AXIS) == 1
+end
+
+-- Returns true if X, Y and Z are homed, otherwise tells the operator to press Home
+function RequireHomed()
+    if AllAxesHomed() then return true end
+
+    local message = "Machine is not homed - press Home first"
+    mc.mcCntlSetLastError(inst, message)
+    wx.wxMessageBox(message, "Not Homed", wx.wxOK + wx.wxICON_WARNING)
+    return false
+end
+
 -- Ref all axes: call with RunWithPLC(RefAllHome)
 function RefAllHome()
     mc.mcAxisDerefAll(inst)  
-    mc.mcAxisHomeAll(inst)
-    coroutine.yield()
+    if mc.mcAxisHomeAll(inst) ~= mc.MERROR_NOERROR then
+        mc.mcCntlSetLastError(inst, "Homing did not start - press Home again")
+        return
+    end
+
+    -- The PLC resumes this only while Mach4 is idle, so normally once homing ends.
+    -- Idle for 2 seconds without being homed means homing was stopped or failed.
+    local startTime = os.clock()
+    repeat
+        coroutine.yield()
+        local homed = AllAxesHomed()
+        if not homed and os.clock() - startTime > 2 then
+            mc.mcCntlSetLastError(inst, "Homing did not finish - press Home again")
+            return
+        end
+    until homed
+
     mc.mcCntlGcodeExecuteWait(inst, "G53 G1 X0 Y0 Z0 F50")
     mc.mcCntlMachineStateClear(inst)
     mc.mcCntlReset(inst)
@@ -776,6 +818,7 @@ end
 
 -- Go To Work Zero() function.
 function GoToWorkZero()
+    if not RequireHomed() then return end
     mc.mcCntlMdiExecute(inst, "G00 X0 Y0")--Without Z moves
     --mc.mcCntlMdiExecute(inst, "G00 G53 Z0\nG00 X0 Y0 A0\nG00 Z0")--With Z moves
 end
@@ -845,14 +888,30 @@ function RunFromHere()
         end
     end
 
+    -- An arc line without its own G2/G3 needs the earlier line that set it
+    local function stripComments(line)
+        return (line:gsub("%(.-%)", ""):gsub(";.*", ""):upper())
+    end
+    local startLine = safeLine + 1  -- 1-indexed for our table
+    if stripComments(lines[startLine] or ""):match("[IJK]") then
+        while startLine > 1 and not stripComments(lines[startLine]):match("G0*[0-3]%f[%D]") do
+            startLine = startLine - 1
+        end
+        if startLine ~= safeLine + 1 then
+            safeLine = startLine - 1
+            adjustmentWarning = string.format("Starting from line %d instead (arc command)", startLine)
+        end
+    end
+
     -- Collect machine state from gcode
     local state = {
         x = nil, y = nil, z = nil,
+        zAtMachineHeight = false,  -- true if the last Z move was G53 (tool is clear of the part)
         tool = nil,
         spindleSpeed = nil,
-        spindleDir = "M5",
+        spindleDir = nil,
         feedRate = nil,
-        coolant = "M9",
+        coolant = nil,
         workOffset = nil
     }
 
@@ -874,21 +933,16 @@ function RunFromHere()
                 if speed then state.spindleSpeed = tonumber(speed) end
             end
 
-            if cleanLine:match("M3") then
-                state.spindleDir = "M3"
-            elseif cleanLine:match("M4") then
-                state.spindleDir = "M4"
-            elseif cleanLine:match("M5") then
-                state.spindleDir = "M5"
+            -- %f[%D] ends the number, so M30 is not read as M3
+            if not state.spindleDir then
+                local code = cleanLine:match("M0*([345])%f[%D]")
+                if code then state.spindleDir = "M" .. code end
             end
 
             -- Coolant
-            if cleanLine:match("M7") then
-                state.coolant = "M7"
-            elseif cleanLine:match("M8") then
-                state.coolant = "M8"
-            elseif cleanLine:match("M9") then
-                state.coolant = "M9"
+            if not state.coolant then
+                local code = cleanLine:match("M0*([789])%f[%D]")
+                if code then state.coolant = "M" .. code end
             end
 
             -- Feed rate
@@ -909,13 +963,27 @@ function RunFromHere()
 
             if x and not state.x then state.x = tonumber(x) end
             if y and not state.y then state.y = tonumber(y) end
-            if z and not state.z then state.z = tonumber(z) end
+            if z and not state.z and not state.zAtMachineHeight then
+                if cleanLine:match("G53") then
+                    state.zAtMachineHeight = true
+                else
+                    state.z = tonumber(z)
+                end
+            end
 
             -- Stop if we hit M30 or M2
             if cleanLine:match("M30") or cleanLine:match("M2%s") or cleanLine:match("M2$") then
                 break
             end
         end
+    end
+
+    state.spindleDir = state.spindleDir or "M5"
+    state.coolant = state.coolant or "M9"
+
+    -- The program loads its own tool when starting on a tool change line
+    if (lines[safeLine + 1] or ""):gsub("%(.*%)", ""):upper():match("M0*6%f[%D]") then
+        state.tool = nil
     end
 
     -- Build preview message (use cached lines table, +1 for 0-indexed to 1-indexed)
@@ -941,7 +1009,9 @@ function RunFromHere()
         message = message .. string.format("• Work Offset: %s\n", state.workOffset)
     end
 
-    if state.x and state.y and state.z then
+    if state.zAtMachineHeight then
+        message = message .. "• Position: Z stays at the top, the program moves it down\n"
+    elseif state.x and state.y and state.z then
         message = message .. string.format("• Position: X%.4f Y%.4f Z%.4f\n", state.x, state.y, state.z)
     else
         message = message .. "• Position: ERROR - Missing coordinate data\n"
@@ -1001,7 +1071,7 @@ function RunFromHere()
     end
 
     -- Check for missing critical data
-    if not state.x or not state.y or not state.z then
+    if not state.zAtMachineHeight and not (state.x and state.y and state.z) then
         wx.wxMessageBox("Cannot run from here: Missing position data in gcode",
                        "Run From Here Error", wx.wxOK + wx.wxICON_ERROR)
         return true  -- Cancel
@@ -1033,7 +1103,13 @@ function RunFromHereExecute(state, safeLine)
 
     -- 2. Tool change if needed
     if state.tool and state.tool ~= mc.mcToolGetCurrent(inst) then
-        mc.mcCntlGcodeExecuteWait(inst, string.format("T%d M6", state.tool))
+        local rc = mc.mcCntlGcodeExecuteWait(inst, string.format("T%d M6", state.tool))
+        if rc ~= mc.MERROR_NOERROR or mc.mcToolGetCurrent(inst) ~= state.tool then
+            mc.mcCntlSetLastError(inst, "Run From Here stopped - tool change failed")
+            return
+        end
+    end
+    if state.tool then
         mc.mcCntlGcodeExecuteWait(inst, string.format("G43 H%d", state.tool))
     end
 
@@ -1048,6 +1124,12 @@ function RunFromHereExecute(state, safeLine)
     if state.spindleSpeed and state.spindleDir ~= "M5" then
         mc.mcCntlGcodeExecuteWait(inst, string.format("S%d %s", state.spindleSpeed, state.spindleDir))
         mc.mcCntlGcodeExecuteWait(inst, "G4 P2")  -- 2 second spindle ramp
+        local hAtSpeed = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT13)
+        if mc.mcSignalGetState(hAtSpeed) ~= 1 then
+            mc.mcSpindleSetDirection(inst, 0)
+            mc.mcCntlSetLastError(inst, "Run From Here stopped - spindle not at speed")
+            return
+        end
     end
 
     -- 5. Start coolant
@@ -1056,8 +1138,32 @@ function RunFromHereExecute(state, safeLine)
     end
 
     -- 6. Move to XY position
-    mc.mcCntlGcodeExecuteWait(inst, string.format("G0 X%.4f Y%.4f", state.x, state.y))
+    if state.x and state.y then
+        mc.mcCntlGcodeExecuteWait(inst, string.format("G0 X%.4f Y%.4f", state.x, state.y))
+    end
 
+    -- 7-8. Lower Z, unless the program does it
+    if not state.zAtMachineHeight and not RunFromHerePlunge(state) then
+        mc.mcCntlGcodeExecuteWait(inst, "M5 M9")
+        mc.mcCntlSetLastError(inst, "Run From Here aborted")
+        return
+    end
+
+    -- 9. Set feed mode and feed rate
+    local feedCmd = "G1"
+    if state.feedRate then
+        feedCmd = string.format("G1 F%.1f", state.feedRate)
+    end
+    mc.mcCntlGcodeExecuteWait(inst, feedCmd)
+
+    -- 10. Jump to line and start cycle
+    mc.mcCntlSetGcodeLineNbr(inst, safeLine)
+    mc.mcCntlSetLastError(inst, string.format("Starting from line %d", safeLine + 1))
+    mc.mcCntlCycleStart(inst)
+end
+
+-- Ask how to lower Z to the program height. Returns false if the operator aborts
+function RunFromHerePlunge(state)
     -- 7. Show plunge confirmation dialog
     local currentZ = mc.mcAxisGetPos(inst, mc.Z_AXIS)
     local plungeMsg = string.format(
@@ -1107,9 +1213,7 @@ function RunFromHereExecute(state, safeLine)
     plungeDlg:Destroy()
 
     if plungeResult == wx.wxID_CANCEL then
-        mc.mcCntlGcodeExecuteWait(inst, "M5 M9")
-        mc.mcCntlSetLastError(inst, "Run From Here aborted")
-        return
+        return false
     end
 
     -- 8. Move to Z position (only if user chose to plunge)
@@ -1119,18 +1223,7 @@ function RunFromHereExecute(state, safeLine)
     else
         mc.mcCntlSetLastError(inst, "Starting at current Z height")
     end
-
-    -- 9. Set feed mode and feed rate
-    local feedCmd = "G1"
-    if state.feedRate then
-        feedCmd = string.format("G1 F%.1f", state.feedRate)
-    end
-    mc.mcCntlGcodeExecuteWait(inst, feedCmd)
-
-    -- 10. Jump to line and start cycle
-    mc.mcCntlSetGcodeLineNbr(inst, safeLine)
-    mc.mcCntlSetLastError(inst, string.format("Starting from line %d", safeLine + 1))
-    mc.mcCntlCycleStart(inst)
+    return true
 end
 
 function CycleStart()
@@ -1141,12 +1234,14 @@ function CycleStart()
         local tabG_Mditwo = scr.GetProperty("nbGCodeMDI2", "Current Tab") or ""
         local state = mc.mcCntlGetState(inst)
 
-        -- Skip all checks if already running (e.g., single block mode)
-        -- States 100-199 = File Run (including 113 = single block hold)
-        if state >= 100 and state < 200 then
+        -- Skip all checks if already running (e.g., paused or single block mode)
+        -- States 100-199 = File Run, 200-299 = MDI Run (probing, tool changes)
+        if state >= 100 and state < 300 then
             mc.mcCntlCycleStart(inst)
             return
         end
+
+        if not RequireHomed() then return end
 
         -- Check work offset mismatch (only for main tab, not MDI)
         local tabNum = tonumber(tab) or -1
@@ -1321,9 +1416,7 @@ function CycleStart()
 
         -- Tab numbers already parsed earlier for work offset check
 
-        if state == mc.MC_STATE_MRUN_MACROH then
-            mc.mcCntlCycleStart(inst)
-        elseif tabNum == 0 and tabG_MdioneNum == 1 then
+        if tabNum == 0 and tabG_MdioneNum == 1 then
             scr.ExecMdi('mdi1')
         elseif tabNum == 5 and tabG_MditwoNum == 1 then
             scr.ExecMdi('mdi2')
@@ -1347,6 +1440,8 @@ function CycleStartGCode()
         mc.mcCntlCycleStart(inst)
         return
     end
+
+    if not RequireHomed() then return end
 
     -- Always run GCode, never MDI
     mc.mcCntlCycleStart(inst)
@@ -1902,6 +1997,7 @@ end
 -- If tool loaded: Z then X then Y (sequential for safety)
 -- If no tool (T0): Z then X and Y together
 function MachinePark()
+    if not RequireHomed() then return end
     local xMin = mc.mcAxisGetSoftlimitMin(inst, mc.X_AXIS)
     local yMax = mc.mcAxisGetSoftlimitMax(inst, mc.Y_AXIS)
     local parkX = xMin + 1
@@ -1922,6 +2018,7 @@ end
 
 -- Return to Machine Zero function - Rapids Z to safe height, then XY to machine zero
 function ReturnToMachineZero()
+    if not RequireHomed() then return end
     mc.mcCntlMdiExecute(inst, "G00 G53 Z0\nG00 G53 X0 Y0")
 end
 
@@ -2205,6 +2302,12 @@ SpindleToolSettleTimer:Connect(wx.wxEVT_TIMER, function(event)
     SpindleToolCheckAfterSettle()
 end)
 
+function SafeToReleaseTool()
+    local spindleStopped = mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.ISIG_INPUT14)) == 1
+    local axesStill = mc.mcCntlIsStill(inst) == 1
+    return spindleStopped and axesStill
+end
+
 -- Main spindle tool dialog function - stateless design
 function SpindleToolDialog()
     local buttonState = mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.ISIG_INPUT8))
@@ -2214,6 +2317,11 @@ function SpindleToolDialog()
         -- Button LOW - ensure clamp closed and check tool
         local clampWasOpen = mc.mcSignalGetState(hClamp) == 1
         mc.mcSignalSetState(hClamp, 0)
+
+        -- Button press was refused during a program: don't ask for the tool or change offsets
+        if not clampWasOpen and mc.mcCntlGetState(inst) ~= mc.MC_STATE_IDLE then
+            return
+        end
         
         -- Always restart the timer when button is LOW
         SpindleToolSettleTimer:Stop()  -- Cancel any pending timer
@@ -2223,6 +2331,11 @@ function SpindleToolDialog()
         SpindleToolSettleTimer:Start(delay, wx.wxTIMER_ONE_SHOT)
         
     else
+        if not SafeToReleaseTool() then
+            mc.mcCntlSetLastError(inst, "Tool release blocked - spindle or axes still moving")
+            return
+        end
+
         -- Button HIGH - open clamp and cancel pending check
         mc.mcSignalSetState(hClamp, 1)
         SpindleToolSettleTimer:Stop()
@@ -2361,6 +2474,12 @@ BufferLevelHistory = {}
 BufferLevelHistoryIndex = 0
 BufferLevelHistoryMax = 50  -- 5 seconds at 100ms intervals
 BufferLevelRegHandle = nil  -- Cached register handle
+
+-- The feed, rapid and spindle controls lock during a tool change (PV 499) and while probing (PV 497)
+function OverridesLocked(inst)
+    return mc.mcCntlGetPoundVar(inst, 499) == 1 or mc.mcCntlGetPoundVar(inst, 497) == 1
+end
+
 UIStates = {
     -- Maintenance button: amber when anything is overdue. Its Left Up
     -- script in the Screen Editor should be: MaintenanceDialog()
@@ -2680,56 +2799,56 @@ UIStates = {
                   off = {bg = "#4B4B4B"}}
     },
 
-    btnToggleSpindle = {
-        check = {signal = mc.OSIG_SPINDLEON},
-        states = {on = {bg = "#00FF00", fg = "#000000", label = "Spindle\nON"},
-                off = {bg = "#4B4B4B", fg = "#FFFFFF", label = "Spindle\nOFF"}}
+    btnPause = {
+        check = {signal = mc.OSIG_FEEDHOLD},
+        flashFreq = 5,
+        states = {on = {bg = "#FF8800", fg = "#000000", label = "PAUSED"},
+                  on_flash = {bg = "#4B4B4B", fg = "#FFFFFF", label = "PAUSED"},
+                  off = {bg = "#FFFF00", fg = "#000000", label = "Pause"}}
     },
 
-    -- === OVERRIDE BUTTONS (disabled during M6 using #499 flag) ===
+    btnToggleSpindle = {
+        check = {signal = mc.OSIG_SPINDLEON},
+        disabled = OverridesLocked,
+        states = {on = {bg = "#00FF00", fg = "#000000", label = "Spindle\nON"},
+                off = {bg = "#4B4B4B", fg = "#FFFFFF", label = "Spindle\nOFF"},
+                disabled = {bg = "#808080", fg = "#C0C0C0"}}
+    },
+
+    -- === OVERRIDE BUTTONS (disabled by OverridesLocked) ===
 
     -- Feed Rate Override buttons
     btnFRO200 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO150 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO100 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO50 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnFRO5 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
@@ -2737,27 +2856,21 @@ UIStates = {
     -- Rapid Rate Override buttons
     btnRRO100 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnRRO50 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnRRO10 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
@@ -2765,45 +2878,35 @@ UIStates = {
     -- Spindle RPM Override buttons
     btnSRO150 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO125 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO100 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO75 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
 
     btnSRO50 = {
         check = function(inst) return "off" end,
-        disabled = function(inst)
-            return mc.mcCntlGetPoundVar(inst, 499) == 1
-        end,
+        disabled = OverridesLocked,
         states = {off = {bg = "#4B4B4B", fg = "#FFFFFF"},
                   disabled = {bg = "#808080", fg = "#C0C0C0"}}
     },
@@ -2929,9 +3032,9 @@ function UpdateDynamicLabels()
         scr.SetProperty('lblBufferRecentLow', 'Label', string.format("%.1f", minLevel))
     end
 
-    -- Disable override sliders and DROs during M6
-    local inM6 = mc.mcCntlGetPoundVar(inst, 499) == 1
-    local enabledStr = inM6 and '0' or '1'
+    -- Disable Feed Hold and the override sliders and DROs during M6 and probing
+    local enabledStr = OverridesLocked(inst) and '0' or '1'
+    scr.SetProperty('togFeedHold', 'Enabled', enabledStr)
     -- Disable sliders
     scr.SetProperty('slideFRO', 'Enabled', enabledStr)
     scr.SetProperty('slideRRO', 'Enabled', enabledStr)
@@ -3022,16 +3125,9 @@ SYSTEM_SETTINGS = {
             {var = 532, label = "Retract", unit = "in",
              tooltip = "Distance to retract between measurements."},
             {var = 533, label = "Spindle Probe X Offset", unit = "in",
-             tooltip = "X offset for probing spindle rim with T0 (typically 0.85\")."}
-        }
-    },
-    {
-        title = "Keytop Replacement",
-        settings = {
-            {var = 540, label = "Left Bore X (Machine)", unit = "in",
-             tooltip = "X machine coordinate of left calibration bore center."},
-            {var = 541, label = "Left Bore Y (Machine)", unit = "in",
-             tooltip = "Y machine coordinate of left calibration bore center."}
+             tooltip = "X offset for probing spindle rim with T0 (typically 0.85\")."},
+            {var = 535, label = "T1 Uses Own Signal", unit = "", checkbox = true, default = 1,
+             tooltip = "Ticked: measuring T1 stops when the touch probe triggers (G31.1).\nUnticked: it stops when the height setter triggers (G31)."}
         }
     },
     {
@@ -3043,25 +3139,149 @@ SYSTEM_SETTINGS = {
     }
 }
 
-function LoadSystemSettings()
+-- Keytop Settings Configuration
+KEYTOP_SETTINGS = {
+    {
+        title = "Fixture",
+        settings = {
+            {var = 540, label = "Left Bore X (Machine)", unit = "in",
+             tooltip = "X machine coordinate of left calibration bore center."},
+            {var = 541, label = "Left Bore Y (Machine)", unit = "in",
+             tooltip = "Y machine coordinate of left calibration bore center."}
+        }
+    },
+    {
+        title = "Trim",
+        settings = {
+            {var = 544, label = "Usual Removal Depth", unit = "in", default = 0.07,
+             tooltip = "Removal depth the Trim window starts with. It can still be changed for each trim (0.001 to 0.25)."},
+            {var = 568, label = "Front Trim Y (G55)", unit = "in", default = -1.1893,
+             tooltip = "Where the front trim cuts the key fronts (-1.2400 to -1.1400). A higher number, such as -1.1800, takes off more.\nThe shaping toolpath's front cuts move with it. The first section of a piano to be trimmed locks the line for both, so this only affects pianos not trimmed yet."}
+        }
+    },
+    {
+        title = "Probe Keys: Where It Touches",
+        settings = {
+            {var = 569, label = "Top Touch Y (G55)", unit = "in", default = 0,
+             tooltip = "Where along each key its top is touched (-1.0000 to 0.3000). A lower number is closer to the front.\nShape checks the glued keytops at the same place."},
+            {var = 570, label = "Front Probe Depth", unit = "in", default = 0.15,
+             tooltip = "How far below its own measured top each key's front is touched (0.0500 to 0.2000)."},
+            {var = 571, label = "Side Probe Depth", unit = "in", default = 0.15,
+             tooltip = "How far below its own measured top each key's left and right sides are touched (0.0500 to 0.2000)."},
+            {var = 572, label = "Shoulder Probe Depth", unit = "in", default = 0.15,
+             tooltip = "How far below its own measured top each key's shoulders are touched (0.0500 to 0.2000)."}
+        }
+    },
+    {
+        title = "Probe Keys: Key Placement Limits",
+        settings = {
+            {var = 546, label = "Height Difference", unit = "in", default = 0.025,
+             tooltip = "Probe Keys warns about keys this much higher or lower than the keys next to them."},
+            {var = 547, label = "Front Position", unit = "in", default = 0.020,
+             tooltip = "Probe Keys warns about keys this much further forward or back than the median key."},
+            {var = 548, label = "Turned", unit = "deg", default = 1.0,
+             tooltip = "Probe Keys warns when a key is turned left or right by more than this."}
+        }
+    },
+    {
+        title = "Probe Keys: Side and Shoulder Readings",
+        settings = {
+            {var = 551, label = "X Reading Exclusion", unit = "in", default = 0.012,
+             tooltip = "Side readings on the front of a key this far from that side's median are left out of the slot check.\nMake still uses every reading."},
+            {var = 552, label = "Extra Side Probes", unit = "in", default = 0.010,
+             tooltip = "A side that is out of straight by more than this gets four extra touches."},
+            {var = 553, label = "Shoulder Spread", unit = "in", default = 0.060,
+             tooltip = "Probe Keys warns when the shoulder readings across the half differ by more than this."},
+            {var = 554, label = "Upper/Lower Shoulder", unit = "in", default = 0.015,
+             tooltip = "Probe Keys tells you when the two halves' shoulder lengths differ by this much."}
+        }
+    },
+    {
+        title = "Make Toolpath: Key Height Limits",
+        settings = {
+            {var = 542, label = "Lowest Key Height", unit = "in", default = 0.20,
+             tooltip = "Make refuses keys that probe lower than this above the fixture."},
+            {var = 543, label = "Highest Key Height", unit = "in", default = 0.55,
+             tooltip = "Make refuses keys that probe higher than this above the fixture.\nFronts of keys over about 0.555 are cut in three depths."}
+        }
+    },
+    {
+        title = "Make Toolpath: Finish",
+        settings = {
+            {var = 566, label = "Edge Chamfer", unit = "in", default = 0.0135,
+             tooltip = "How far the top edges are taken down."},
+            {var = 567, label = "Front Corners", unit = "in", default = 0.085,
+             tooltip = "Radius of the two front corners."}
+        }
+    },
+    {
+        title = "Make Toolpath: Cuts",
+        settings = {
+            {var = 573, label = "Top Rough Depth (T15)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T15 cuts between the keytops.\nRaise it if glue is left between the keys."},
+            {var = 584, label = "Top Finish Depth (T19)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T19 cuts along the sides of the keytops."},
+            {var = 585, label = "Corner Rough Depth (T14)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood the 1/16\" bit cuts in the shoulder corners."},
+            {var = 586, label = "Corner Finish Depth (T16)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood the 1/32\" bit cuts in the shoulder corners. It breaks easily when it cuts deep."},
+            {var = 574, label = "Top Rough Stock", unit = "in", default = 0.010,
+             tooltip = "What T15 leaves on the sides of the keytops for T19."},
+            {var = 575, label = "Front Rough Stock", unit = "in", default = 0.013,
+             tooltip = "What T17 leaves on the fronts for T11 and T12."},
+            {var = 576, label = "Front Rough Step", unit = "in", default = 0.025,
+             tooltip = "How much T17 takes off the fronts with each row. Smaller is gentler but slower."}
+        }
+    },
+    {
+        title = "Make Toolpath: Feeds",
+        settings = {
+            {var = 577, label = "Top Rough Feed (T15)", unit = "ipm", default = 80,
+             tooltip = "How fast T15 moves while it cuts."},
+            {var = 578, label = "Top Finish Feed (T19)", unit = "ipm", default = 50,
+             tooltip = "How fast T19 moves while it cuts."},
+            {var = 579, label = "Corner Feed (T14, T16)", unit = "ipm", default = 40,
+             tooltip = "The 1/32\" bit breaks easily, so raise it in small steps."},
+            {var = 580, label = "Chamfer Feed (T13)", unit = "ipm", default = 90,
+             tooltip = "How fast T13 moves while it cuts."},
+            {var = 581, label = "Front Rough Feed (T17)", unit = "ipm", default = 40,
+             tooltip = "Too fast can pull the glued fronts off."},
+            {var = 582, label = "Front Finish Feed (T11, T12)", unit = "ipm", default = 35,
+             tooltip = "Too fast can pull the glued fronts off."},
+            {var = 583, label = "Underpass Feed (T18)", unit = "ipm", default = 100,
+             tooltip = "How fast T18 moves while it cuts."}
+        }
+    },
+    {
+        title = "Shape: Glued Keytop Check",
+        settings = {
+            {var = 555, label = "Height Tolerance", unit = "in", default = 0.005,
+             tooltip = "Shape flags new keytops that sit this much higher or lower than expected, on average."}
+        }
+    }
+}
+
+local function LoadSettings(sections)
     -- Loop through sections first
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         -- Then loop through settings within each section
         for _, setting in ipairs(section.settings) do
-            local value = mc.mcProfileGetDouble(inst, "SystemSettings", "PV" .. setting.var, 0)
+            -- Read as text: mcProfileGetDouble turned defaults such as 0.0135 into 0
+            local value = tonumber((mc.mcProfileGetString(inst, "SystemSettings", "PV" .. setting.var, tostring(setting.default or 0))))
             mc.mcCntlSetPoundVar(inst, setting.var, value)
         end
     end
 end
-LoadSystemSettings()
+LoadSettings(SYSTEM_SETTINGS)
+LoadSettings(KEYTOP_SETTINGS)
 
 
--- System Settings Dialog Function
-function SystemSettings()
+-- Settings window shared by System Settings and Keytop Settings
+local function ShowSettings(title, sections)
     local VALUE_FORMAT = "%.4f"
     
     -- Create dialog
-    local dialog = wx.wxDialog(wx.NULL, wx.wxID_ANY, "System Settings",
+    local dialog = wx.wxDialog(wx.NULL, wx.wxID_ANY, title,
                               wx.wxDefaultPosition, wx.wxSize(450, 500))
     dialog:Centre()
     local panel = wx.wxPanel(dialog, wx.wxID_ANY)
@@ -3073,7 +3293,7 @@ function SystemSettings()
     
     -- Calculate maximum label width for consistent alignment
     local maxLabelWidth = 0
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         for _, setting in ipairs(section.settings) do
             local testLabel = wx.wxStaticText(scroll, wx.wxID_ANY, setting.label .. ":")
             local width = testLabel:GetBestSize():GetWidth()
@@ -3085,7 +3305,7 @@ function SystemSettings()
     end
     
     -- Build UI for each section
-    for _, section in ipairs(SYSTEM_SETTINGS) do
+    for _, section in ipairs(sections) do
         -- Section header
         local header = wx.wxStaticText(scroll, wx.wxID_ANY, section.title)
         header:SetFont(wx.wxFont(10, wx.wxFONTFAMILY_DEFAULT, 
@@ -3102,8 +3322,14 @@ function SystemSettings()
             local label = wx.wxStaticText(scroll, wx.wxID_ANY, setting.label .. ":",
                                          wx.wxDefaultPosition, wx.wxSize(maxLabelWidth, -1),
                                          wx.wxALIGN_RIGHT)
-            local input = wx.wxTextCtrl(scroll, wx.wxID_ANY, displayValue,
-                                       wx.wxDefaultPosition, wx.wxSize(120, -1))
+            local input
+            if setting.checkbox then
+                input = wx.wxCheckBox(scroll, wx.wxID_ANY, "")
+                input:SetValue(currentValue == 1)
+            else
+                input = wx.wxTextCtrl(scroll, wx.wxID_ANY, displayValue,
+                                      wx.wxDefaultPosition, wx.wxSize(120, -1))
+            end
             -- Fixed width for unit labels to maintain alignment
             local unit = wx.wxStaticText(scroll, wx.wxID_ANY, setting.unit,
                                         wx.wxDefaultPosition, wx.wxSize(30, -1))
@@ -3134,7 +3360,12 @@ function SystemSettings()
     panel:SetSizer(mainSizer)
     if dialog:ShowModal() == wx.wxID_OK then
         for var, input in pairs(inputs) do
-            local value = tonumber(input:GetValue())
+            local value = input:GetValue()
+            if type(value) == "boolean" then
+                value = value and 1 or 0
+            else
+                value = tonumber(value)
+            end
             mc.mcCntlSetPoundVar(inst, var, value)
             mc.mcProfileWriteDouble(inst, "SystemSettings", "PV" .. var, value)
         end
@@ -3142,6 +3373,25 @@ function SystemSettings()
         mc.mcCntlSetLastError(inst, "Settings saved")
     end
     dialog:Destroy()
+end
+
+function SystemSettings()
+    ShowSettings("Machine Settings", SYSTEM_SETTINGS)
+end
+
+function KeytopSettings()
+    ShowSettings("Keytop Settings", KEYTOP_SETTINGS)
+end
+
+-- Used by the settings buttons on the production screen, to keep operators from changing them by accident
+function OpenWithPassword(openSettings)
+    local PASSWORD = "1497"
+    local typed = wx.wxGetPasswordFromUser("Enter the password to open these settings.", "Password")
+    if typed == PASSWORD then
+        openSettings()
+    elseif typed ~= "" then
+        wx.wxMessageBox("Wrong password.", "Password", wx.wxOK + wx.wxICON_WARNING)
+    end
 end
 
 
@@ -3237,6 +3487,17 @@ function CleanupTemp()
 end
 CleanupTemp()
 
+-- Where the fixture is, saved for the trim by ProbeScripts.ProbeKeys. The key heights stay in the logs.
+function ClearTrimSetup()
+    os.remove("C:\\Mach4Hobby\\Profiles\\BLP\\Temp\\TrimSetup.txt")
+end
+
+-- The front vacuum is off when Mach4 starts, so the saved position is cleared. When only the screen
+-- is loaded again, the vacuum is still holding the fixture and the position stays good.
+if mc.mcSignalGetState(mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT6)) == 0 then
+    ClearTrimSetup()
+end
+
 -- Process deferred G-code loading (called from PLC when machine is idle)
 -- Macros can't load G-code files directly (error -18), so they write a marker file.
 -- This function checks for the marker, loads the G-code, and deletes the marker.
@@ -3251,7 +3512,11 @@ function ProcessDeferredGCode()
 
     if filePath and filePath ~= "" then
         local inst = mc.mcGetInstance()
-        mc.mcCntlLoadGcodeFile(inst, filePath)
+        local rc = mc.mcCntlLoadGcodeFile(inst, filePath)
+        if rc ~= mc.MERROR_NOERROR then
+            mc.mcCntlSetLastError(inst, string.format("Program not started - could not load %s (error %d)", filePath, rc))
+            return
+        end
         CycleStartGCode()
     end
 end
@@ -3577,42 +3842,15 @@ function ShowDialogScreen(inst)
     
     -- Trigger all field updates
     local function triggerUpdates()
-        -- Handle enableIf conditions
+        -- enableIf names the checkbox that has to be ticked for this field to be used
         for _, field in ipairs(fields) do
-            if field.enableIf and controls[field.key] then
-                -- Request callback from macro side
-                local hCallback = mc.mcRegGetHandle(inst, "iRegs0/DialogCallback")
-                local hCallbackType = mc.mcRegGetHandle(inst, "iRegs0/DialogCallbackType")
-                local hCallbackData = mc.mcRegGetHandle(inst, "iRegs0/DialogCallbackData")
-                local hCallbackResult = mc.mcRegGetHandle(inst, "iRegs0/DialogCallbackResult")
-                
-                -- Serialize control values for callback
-                local controlValues = {}
-                for k, v in pairs(controls) do
-                    if type(v.GetValue) == "function" then
-                        controlValues[k] = v:GetValue()
-                    elseif v.GetValue then
-                        controlValues[k] = v.GetValue()
-                    end
-                end
-                
-                mc.mcRegSetValueString(hCallbackType, "enableIf")
-                mc.mcRegSetValueString(hCallbackData, field.key)
-                mc.mcRegSetValue(hCallback, 1)
-                
-                -- Wait briefly for result
-                wx.wxMilliSleep(50)
-                
-                local enabled = mc.mcRegGetValue(hCallbackResult) == 1
+            if field.enableIf then
+                local enabled = controls[field.enableIf]:GetValue()
                 controls[field.key]:Enable(enabled)
-                
-                if controls[field.key .. "_label"] then
-                    controls[field.key .. "_label"]:SetForegroundColour(
-                        enabled and wx.wxBLACK or wx.wxColour(128, 128, 128))
-                end
+                controls[field.key .. "_label"]:Enable(enabled)
             end
         end
-        
+
         panel:Layout()
     end
     
@@ -4110,6 +4348,17 @@ end
 
 
 
+if MachineLog then
+    MachineLog.Start()
+    MachineLog.TrackActions({
+        "CycleStart", "CycleStop", "RecoverThenReset", "RefAllHome", "ToggleSpindle",
+        "MachinePark", "ReturnToMachineZero", "TargetMove", "MeasureCurrentTool", "SelectToolDialog",
+        "DeployVirtual", "SetWorkOffset", "CancelG68", "SetCenter", "ToggleHeightOffset",
+        "ToggleSoftLimits", "KeyboardInputsToggle", "ToggleAuxOutput", "ToggleAutomation",
+        "ToggleLaserEnable", "SetFRO", "SetRRO", "SetSRO", "SystemSettings", "KeytopSettings", "MaintenanceDialog"
+    })
+end
+
 --Must be at the END of the script
 UIUpdateTimer = wx.wxTimer()
 UIUpdateTimer:Connect(wx.wxEVT_TIMER, function(event)
@@ -4117,5 +4366,6 @@ UIUpdateTimer:Connect(wx.wxEVT_TIMER, function(event)
     UpdateUIStates()
     UpdateDynamicLabels()
     ButtonEnable()
+    if MachineLog then MachineLog.Poll() end
 end)
 UIUpdateTimer:Start(100)

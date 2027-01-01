@@ -1,5 +1,5 @@
 function m212()
     local inst = mc.mcGetInstance()
-    ProbeScripts.ProbeSurfaceGridDialog(inst)
+    ProbeScripts.RunProbing(inst, ProbeScripts.ProbeSurfaceGridDialog)
     return mc.MERROR_NOERROR
 end
