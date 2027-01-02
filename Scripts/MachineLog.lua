@@ -14,6 +14,8 @@ local LOG_DIR = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\Machine\\"
 local KEEP_DAYS = 90
 local HEARTBEAT_SECONDS = 300
 local LOW_BUFFER_LEVEL = 50         -- controller motion buffer; about 177 when idle
+local FREEZE_SECONDS = 0.5          -- the screen's timer runs every 0.1 s, so a longer gap is a freeze
+local BUFFER_SAMPLE_MS = 20         -- how often the motion buffer is read
 local MAX_REPEATS_PER_SECOND = 10   -- per event; the rest are counted, not written
 local MAX_WAITING_LINES = 5000      -- held in memory while the file is locked (open in Excel)
 local MAX_ERRORS = 20               -- the logger switches itself off after this many
@@ -68,6 +70,10 @@ local repeats = {}
 local signalStates = {}
 local watchedValues = {}
 local lastHeartbeat = 0
+local lastPoll = nil
+local lowestBuffer = math.huge      -- since the last Poll
+local programRun = nil              -- start time, lowest buffer and last line of the running program
+local longestLoopTime = 0
 local errorCount = 0
 local noteDialog = nil
 
@@ -204,14 +210,61 @@ local WATCHED = {
     {"Spindle override", function() return (mc.mcSpindleGetOverride(inst)) end},
     {"Work offset", function() return (mc.mcCntlGetPoundVar(inst, mc.SV_MOD_GROUP_14)) end},
     {"Motion buffer", function()
-        local level = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level"))
         local state = mc.mcCntlGetState(inst)
         local running = state >= 100 and state < 200    -- programs only: single moves always empty it
-        return running and level < LOW_BUFFER_LEVEL and "LOW" or "OK"
+        return running and lowestBuffer < LOW_BUFFER_LEVEL and "LOW" or "OK"
     end},
 }
 
+-- ---------- Machine health, checked on the same timer ----------
+
+local function checkFreeze()
+    local now = os.clock()
+    if lastPoll and now - lastPoll > FREEZE_SECONDS then
+        logEvent("Health", "Screen froze", "", "", string.format("for %.1f s", now - lastPoll))
+    end
+    lastPoll = now
+end
+
+-- Short dips are over before the next Poll, so the buffer has its own, faster timer
+local function sampleBuffer()
+    local level = mc.mcRegGetValue((mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level")))
+    lowestBuffer = math.min(lowestBuffer, level)
+    -- Tool changes (PV 499) and probing (PV 497) always empty the buffer
+    if programRun and mc.mcCntlGetPoundVar(inst, 499) ~= 1 and mc.mcCntlGetPoundVar(inst, 497) ~= 1 then
+        programRun.lowestBuffer = math.min(programRun.lowestBuffer, level)
+    end
+end
+
+-- One line per program: how long it ran, how low the motion buffer got, and how it ended
+local function checkProgram()
+    local state = mc.mcCntlGetState(inst)
+    if state >= 100 and state < 200 then
+        programRun = programRun or {start = os.time(), lowestBuffer = math.huge, line = 0}
+        programRun.line = math.max(programRun.line, (mc.mcCntlGetGcodeLineNbr(inst)))
+    elseif programRun then
+        local isFinished = signalStates[mc.OSIG_GCODE_COMPLETE] == 1
+        logEvent("Health", isFinished and "Program finished" or "Program stopped", "", "",
+            string.format("ran %.1f min, lowest buffer %.0f, last line %.0f",
+                (os.time() - programRun.start) / 60, programRun.lowestBuffer, programRun.line))
+        programRun = nil
+    end
+end
+
+-- The ESS keeps its own longest loop time. Logged when it grows by a tenth or more.
+local function checkControllerTiming()
+    local longest = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Timing/MainLoopCycleTimeHigh"))
+    if longest > longestLoopTime * 1.1 then
+        logEvent("Health", "Longest ESS loop time", longestLoopTime, longest)
+        longestLoopTime = longest
+    end
+end
+
 MachineLog.Poll = safely(function()
+    checkFreeze()
+    checkProgram()
+    sampleBuffer()
+    pcall(checkControllerTiming)    -- not every ESS plugin version has this register
     for _, watched in ipairs(WATCHED) do
         local name, getValue = watched[1], watched[2]
         local ok, value = pcall(getValue)
@@ -221,6 +274,7 @@ MachineLog.Poll = safely(function()
             watchedValues[name] = value
         end
     end
+    lowestBuffer = math.huge
     if os.time() - lastHeartbeat >= HEARTBEAT_SECONDS then
         lastHeartbeat = os.time()
         logEvent("Session", "Still running")
@@ -277,6 +331,11 @@ MachineLog.Start = safely(function()
     lastHeartbeat = os.time()
     logEvent("Session", "Screen loaded")
     deleteOldLogs()
+
+    if MachineLogBufferTimer then MachineLogBufferTimer:Stop() end
+    MachineLogBufferTimer = wx.wxTimer()
+    MachineLogBufferTimer:Connect(wx.wxEVT_TIMER, safely(sampleBuffer))
+    MachineLogBufferTimer:Start(BUFFER_SAMPLE_MS)
 end)
 
 

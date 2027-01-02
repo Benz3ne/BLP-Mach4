@@ -3351,6 +3351,7 @@ local function ShowSettings(title, sections)
     scroll:SetScrollRate(0, 20)
     local scrollSizer = wx.wxBoxSizer(wx.wxVERTICAL)
     local inputs = {}
+    local labels = {}
     
     -- Calculate maximum label width for consistent alignment
     local maxLabelWidth = 0
@@ -3399,6 +3400,7 @@ local function ShowSettings(title, sections)
             grid:Add(input, 0, wx.wxEXPAND)
             grid:Add(unit, 0, wx.wxALIGN_LEFT + wx.wxALIGN_CENTER_VERTICAL)
             inputs[setting.var] = input
+            labels[setting.var] = setting.label
         end
         scrollSizer:Add(grid, 0, wx.wxALL + wx.wxEXPAND, 10)
         scrollSizer:Add(wx.wxStaticLine(scroll, wx.wxID_ANY), 0, 
@@ -3427,6 +3429,8 @@ local function ShowSettings(title, sections)
             else
                 value = tonumber(value)
             end
+            local old, new = string.format(VALUE_FORMAT, (mc.mcCntlGetPoundVar(inst, var))), string.format(VALUE_FORMAT, value)
+            if MachineLog and old ~= new then MachineLog.Write("Setting", labels[var], old, new) end
             mc.mcCntlSetPoundVar(inst, var, value)
             mc.mcProfileWriteDouble(inst, "SystemSettings", "PV" .. var, value)
         end
