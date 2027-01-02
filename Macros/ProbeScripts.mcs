@@ -1565,8 +1565,11 @@ function ProbeScripts.M6_ToolChange(inst)
         return 0
     end
 
-    -- T1 (touch probe) cable disconnect dialog - must show BEFORE any movement
+    -- T1 (touch probe): go above its holder, where the cable is also connected, then ask to disconnect it
     if current == 1 and requested ~= 1 then
+        GcodeExecuteWait("G90 G53 G0 Z0")
+        GcodeExecuteWait(string.format("G90 G53 G0 X%.4f Y%.4f",
+            mc.mcToolGetDataExDbl(inst, 1, "XToolChange"), mc.mcToolGetDataExDbl(inst, 1, "YToolChange") - PULLOUT_DIST))
         local result = wx.wxMessageBox(
             "Ensure the probe cable is DISCONNECTED and stowed before continuing.",
             "Probe Cable Check",
@@ -1577,6 +1580,7 @@ function ProbeScripts.M6_ToolChange(inst)
             mc.mcCntlSetPoundVar(inst, 499, 0)
             error("Tool change cancelled - probe cable not disconnected")
         end
+        EndIfStopped()
     end
 
     -- Helper function to drop current physical tool
