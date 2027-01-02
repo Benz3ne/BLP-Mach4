@@ -68,6 +68,10 @@ end,
     DustAutomation()
 end,
 
+[mc.OSIG_SPINDLEON] = function(state)
+    CountToolHours(state)
+end,
+
 [mc.ISIG_INPUT6] = function(state)
     CheckAirPressure()
 end,
@@ -340,8 +344,43 @@ local function describeAge(hours)
     return string.format("%.0f days", hours / 24)
 end
 
+-- ---------- Tool hours ----------
+-- Spindle-on time of each tool since it was replaced, kept in the profile under [ToolHours]:
+-- T12 = hours, T12Replaced = when the Maintenance window last recorded a new one.
+
+local spinningTool = nil  -- {number, startTime} while the spindle is on
+
+local function getToolHours(tool)
+    return tonumber((mc.mcProfileGetString(inst, "ToolHours", "T" .. tool, "0")))
+end
+
+local function setToolHours(tool, hours)
+    mc.mcProfileWriteString(inst, "ToolHours", "T" .. tool, string.format("%.4f", hours))
+end
+
+-- Called when the spindle turns on or off. A tool can't be changed while it is on.
+function CountToolHours(spindleOn)
+    if spindleOn == 1 then
+        spinningTool = {number = math.floor(mc.mcToolGetCurrent(inst)), startTime = os.time()}
+    elseif spinningTool then
+        local hours = (os.time() - spinningTool.startTime) / 3600
+        setToolHours(spinningTool.number, getToolHours(spinningTool.number) + hours)
+        mc.mcProfileFlush(inst)
+        spinningTool = nil
+    end
+end
+
+local function describeToolHours(tool)
+    local replaced = tonumber((mc.mcProfileGetString(inst, "ToolHours", "T" .. tool .. "Replaced", "0")))
+    if replaced == 0 then
+        return string.format("%.1f h counted, no replacement recorded", getToolHours(tool))
+    end
+    return string.format("%.1f h since replaced %s", getToolHours(tool), os.date("%b %d, %Y", replaced))
+end
+
 -- Checklist opened from the Maintenance button: every item, its interval
--- and when it was last done; tick what you've just done and Save.
+-- and when it was last done, then the hours of every cutting tool. Tick what
+-- you've just done and Save.
 function MaintenanceDialog()
     local ok, err = pcall(function()
         local now = os.time()
@@ -378,6 +417,21 @@ function MaintenanceDialog()
             table.insert(rows, {checkbox = checkbox, item = item})
         end
 
+        sizer:Add(wx.wxStaticLine(panel, wx.wxID_ANY), 0, wx.wxEXPAND + wx.wxALL, 10)
+        sizer:Add(wx.wxStaticText(panel, wx.wxID_ANY, "Tool hours (spindle on). Tick a tool when you have put in a new one."),
+                  0, wx.wxLEFT + wx.wxRIGHT, 10)
+
+        local toolRows = {}
+        for tool = 2, 89 do  -- T1 is the touch probe
+            local desc = mc.mcToolGetDesc(inst, tool)
+            if desc and desc ~= "" and not desc:match("^Tool %d") then  -- "Tool 21" is an unused slot
+                local checkbox = wx.wxCheckBox(panel, wx.wxID_ANY,
+                    string.format("T%d  %s:  %s", tool, desc, describeToolHours(tool)))
+                sizer:Add(checkbox, 0, wx.wxLEFT + wx.wxRIGHT + wx.wxTOP, 10)
+                table.insert(toolRows, {checkbox = checkbox, tool = tool})
+            end
+        end
+
         local btnSizer = wx.wxBoxSizer(wx.wxHORIZONTAL)
         btnSizer:Add(wx.wxButton(panel, wx.wxID_OK, "Save"), 0, wx.wxALL, 5)
         btnSizer:Add(wx.wxButton(panel, wx.wxID_CANCEL, "Cancel"), 0, wx.wxALL, 5)
@@ -393,6 +447,13 @@ function MaintenanceDialog()
                 if row.checkbox:GetValue() then
                     mc.mcProfileWriteString(inst, "Maintenance", row.item.id, tostring(now))
                     table.insert(done, row.item.name)
+                end
+            end
+            for _, row in ipairs(toolRows) do
+                if row.checkbox:GetValue() then
+                    setToolHours(row.tool, 0)
+                    mc.mcProfileWriteString(inst, "ToolHours", "T" .. row.tool .. "Replaced", tostring(now))
+                    table.insert(done, string.format("T%d replaced", row.tool))
                 end
             end
             mc.mcProfileFlush(inst)
