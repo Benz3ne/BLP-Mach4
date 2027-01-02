@@ -1573,13 +1573,19 @@ function ProbeScripts.M6_ToolChange(inst)
         local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
         mc.mcSignalSetState(hOutput2, 1)
 
-        -- Wait in 100ms cycles until INPUT17 goes LOW and OUTPUT2 reads HIGH
+        -- Wait in 100ms cycles until INPUT17 goes LOW and OUTPUT2 reads HIGH (normally 0.3 seconds)
         local hInput17 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT17)
+        local startTime = os.clock()
         while true do
             local in17  = mc.mcSignalGetState(hInput17)
             local out2  = mc.mcSignalGetState(hOutput2)
             if in17 == 0 and out2 == 1 then
                 break
+            end
+            if os.clock() - startTime > 5 then
+                mc.mcSignalSetState(hOutput2, 0)
+                AbortToolChange(string.format("Tool change stopped - the spindle did not release T%d. " ..
+                    "It is still in its rack pocket: jog Y- at least %.1f\" before moving Z or homing", current, PULLOUT_DIST))
             end
             wx.wxMilliSleep(100)
         end
