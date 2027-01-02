@@ -6028,11 +6028,10 @@ function ProbeScripts.FinalKeytopShaping(inst)
     for folderName in folders:gmatch("[^\r\n]+") do
         local folderPath = logsDir .. "\\" .. folderName
         -- Look for shaping .tap files (named {piano_id}.tap where piano_id ends in _Upper or _Lower)
-        local fileHandle = io.popen('dir "' .. folderPath .. '\\*.tap" /b /o-d 2>nul')
-        local files = fileHandle:read("*a")
-        fileHandle:close()
-
-        for fileName in files:gmatch("[^\r\n]+") do
+        -- wxDir, because starting a "dir" command for every folder delays the window
+        local dir = wx.wxDir(folderPath)
+        local found, fileName = dir:GetFirst("*.tap", wx.wxDIR_FILES)
+        while found do
             -- Include files containing _Upper or _Lower anywhere (covers variants like _front_only)
             if fileName:match("_Upper") or fileName:match("_Lower") then
                 local displayName = fileName:gsub("%.tap$", "")
@@ -6043,6 +6042,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
                     path = folderPath .. "\\" .. fileName
                 })
             end
+            found, fileName = dir:GetNext()
         end
     end
 
