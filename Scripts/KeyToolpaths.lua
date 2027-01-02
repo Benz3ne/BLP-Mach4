@@ -313,6 +313,7 @@ end
 local function newProgram(job)
     local program = {lines = {}}
     local x, y, z
+    local isFirstPass = true
 
     function program.add(format, ...)
         table.insert(program.lines, string.format(format, ...))
@@ -357,7 +358,8 @@ local function newProgram(job)
     function program.start(cut, firstPoint)
         program.add("")
         program.add("(%s %s)", job.half:sub(1, 1), cut.name)
-        if cut ~= CUTS.topRough then program.add("M1") end
+        if not isFirstPass then program.add("M1") end
+        isFirstPass = false
         program.add("T%d M6", cut.tool)
         program.add("S%d %s", cut.rpm, cut.reverse and "M4" or "M3")
         program.add("G17 G90 G94")
@@ -766,6 +768,23 @@ end
 
 -- ---------- The whole file ----------
 
+-- Every pass in the order it is cut. Shape offers these when only some of them should run.
+KeyToolpaths.PASSES = {
+    {key = "topRough", label = "T17  Top rough", cut = topRough},
+    {key = "frontRough", label = "T17  Front rough", cut = frontRough},     -- same tool, so no tool change in between
+    {key = "topFinish", label = "T19  Top finish", cut = topFinish},
+    {key = "cornerRough", label = "T14  Shoulder corners, rough",
+        cut = function(program, job) corners(program, job, CUTS.cornerRough) end},
+    {key = "corners", label = "T16  Shoulder corners, finish",
+        cut = function(program, job) corners(program, job, CUTS.corners) end},
+    {key = "chamfer", label = "T13  Chamfer", cut = chamfer},
+    {key = "frontLeft", label = "T11  Front finish, left edges",
+        cut = function(program, job) frontEdges(program, job, CUTS.frontLeft, "left") end},
+    {key = "frontRight", label = "T12  Front finish, right edges",
+        cut = function(program, job) frontEdges(program, job, CUTS.frontRight, "right") end},
+    {key = "underpass", label = "T18  Underpass (dovetail)", cut = underpass},
+}
+
 -- The same job with only one key to cut, and how far the finished keys beside it reach
 local function oneKeyJob(job)
     local result = setmetatable({}, {__index = job})
@@ -790,7 +809,8 @@ end
 --     keyHeight, lowestKeyHeight, highestKeyHeight, shoulderLength, edgeChamfer, lipFillet,
 --     frontTrimY = where this half's fronts were trimmed,
 --     settings = a value for each name in SETTINGS,
---     onlyKey = the number of the one key to cut, or nil for all of them
+--     onlyKey = the number of the one key to cut, or nil for all of them,
+--     onlyPasses = {[key of a pass] = true} for the passes to cut, or nil for all of them
 -- }
 -- Returns the G-code as text.
 function KeyToolpaths.build(job)
@@ -809,15 +829,9 @@ function KeyToolpaths.build(job)
     program.add("G20")
     program.add("G53 G0 Z0.")
 
-    topRough(program, job)
-    frontRough(program, job)        -- same tool, so there is no tool change in between
-    topFinish(program, job)
-    corners(program, job, CUTS.cornerRough)
-    corners(program, job, CUTS.corners)
-    chamfer(program, job)
-    frontEdges(program, job, CUTS.frontLeft, "left")
-    frontEdges(program, job, CUTS.frontRight, "right")
-    underpass(program, job)
+    for _, pass in ipairs(KeyToolpaths.PASSES) do
+        if not job.onlyPasses or job.onlyPasses[pass.key] then pass.cut(program, job) end
+    end
 
     program.add("")
     program.add("M30")

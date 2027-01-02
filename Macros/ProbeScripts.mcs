@@ -5919,6 +5919,35 @@ local function ProbeForShaping(inst, logsDir, folders, writeReport)
     return fixtureID, angleDegrees
 end
 
+-- The window for running only some of the shaping passes. Returns {[key of a pass] = true} for the
+-- ticked ones and the list of their names, or nil if nothing should run.
+local function ChoosePasses(inst, passes)
+    local fields = {
+        {type = "instructions",
+         text = "Tick the passes to run. They run in this order.\n" ..
+            "Leave a pass out only if these keys already had it. Otherwise the next bit has to cut much more, and can break or pull the plastic off."}
+    }
+    for _, pass in ipairs(passes) do
+        table.insert(fields, {type = "checkbox", key = pass.key, label = pass.label, default = 0, persist = false})
+    end
+    local params = ProbeScripts.ShowDialog(inst, "Choose Passes", fields, "ChoosePasses",
+        {width = 450, buttonLabels = {ok = "Run these passes"}})
+    if not params then return nil end
+
+    local chosen, names = {}, {}
+    for _, pass in ipairs(passes) do
+        if params[pass.key] then
+            chosen[pass.key] = true
+            table.insert(names, pass.label)
+        end
+    end
+    if #names == 0 then
+        wx.wxMessageBox("No pass is ticked, so there is nothing to run.", "No Passes", wx.wxOK + wx.wxICON_WARNING)
+        return nil
+    end
+    return chosen, names
+end
+
 function ProbeScripts.FinalKeytopShaping(inst)
     if not ProbeScripts.CheckProbePositions(inst) then return end
     ProbeScripts.StopIfNotHomed(inst)
@@ -6019,9 +6048,19 @@ function ProbeScripts.FinalKeytopShaping(inst)
          validateMsg = "Must be between 1-88"}
     }
 
-    local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping", {width = 450})
+    local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping",
+        {width = 450, buttonLabels = {ok = "Run all passes", alt = "Choose passes..."}})
     if not params then return end
     local oneKey = params.shapeOneKey and math.floor(params.keyNumber) or nil
+
+    local KeyJob = dofile("C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\KeyJob.lua")
+    local somePasses = nil
+    local passNames = {}
+    if params.dialogButton == "alt" then
+        somePasses, passNames = ChoosePasses(inst, KeyJob.PASSES)
+        if not somePasses then return end
+    end
+    local isPart = oneKey or somePasses
 
     local savedPosition = nil
     if params.skipProbing then
@@ -6167,10 +6206,8 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- ========== MAKE THE TOOLPATH ==========
 
     -- The half's own file is made again from its data as it is now, so an outdated one is
-    -- never cut. Any other file the operator picked is used as it is. One key always gets a new file.
-    if oneKey or shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
-        local KeyJob = dofile("C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\KeyJob.lua")
-
+    -- never cut. Any other file the operator picked is used as it is. One key or some passes always get a new file.
+    if isPart or shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
         local questions = KeyJob.questions(pianoFolder)
         if #questions > 0 then
             local result = wx.wxMessageBox(string.format("%s\n\n%s\n\nContinue?", pianoFolder, table.concat(questions, "\n\n")),
@@ -6182,7 +6219,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             end
         end
 
-        local problem = KeyJob.makeToolpath(pianoFolder, false, oneKey)
+        local problem = KeyJob.makeToolpath(pianoFolder, false, oneKey, somePasses)
         if problem then
             wx.wxMessageBox(string.format("The toolpath for %s can't be made, so nothing will be cut.\n\n%s", pianoFolder, problem),
                 "No Toolpath", wx.wxOK + wx.wxICON_ERROR)
@@ -6190,7 +6227,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             mc.mcCntlGcodeExecuteWait(inst, "G69")
             return false
         end
-        if oneKey then shapingFilePath = KeyJob.ONE_KEY_FILE end
+        if isPart then shapingFilePath = KeyJob.PART_FILE end
         writeReport("Toolpath made from the current probe data")
     end
 
@@ -6237,7 +6274,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
     local tempDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp"
     -- The Key Cutting page follows FinalShapingWithBlowOff.tap as the whole half's file
-    local queuedFilePath = tempDir .. (oneKey and "\\OneKeyWithBlowOff.tap" or "\\FinalShapingWithBlowOff.tap")
+    local queuedFilePath = tempDir .. (isPart and "\\PartWithBlowOff.tap" or "\\FinalShapingWithBlowOff.tap")
     local tempFile = io.open(queuedFilePath, "w")
     if not tempFile then
         wx.wxMessageBox("Failed to create shaping G-code file with blow-off.", "Error", wx.wxOK + wx.wxICON_ERROR)
@@ -6261,7 +6298,9 @@ function ProbeScripts.FinalKeytopShaping(inst)
     end
 
     -- Update the piano's log file (after marker created so we can log success)
-    writeReport(oneKey and string.format("===== Single Key Shaping Started ===== key %d", oneKey) or "===== Final Shaping Started =====")
+    writeReport(isPart and "===== Partial Shaping Started =====" or "===== Final Shaping Started =====")
+    if oneKey then writeReport(string.format("Only key %d", oneKey)) end
+    if somePasses then writeReport("Only these passes: " .. table.concat(passNames, "; ")) end
     if fixtureID then writeReport(string.format("Fixture ID: %d", fixtureID)) end
     writeReport(string.format("Section: %s", keySection or "Unknown"))
     writeReport(string.format("G-code file: %s", shapingFilePath))

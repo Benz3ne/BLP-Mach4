@@ -31,7 +31,7 @@ for _, setting in pairs(KeyToolpaths.SETTINGS) do table.insert(TOOLPATH_SETTINGS
 
 local PREVIEW = "_Preview"         -- added to a half's name for its preview file
 
-local ONE_KEY_FILE = ROOT .. "Temp\\OneKey.tap"    -- the shaping file of a single key
+local PART_FILE = ROOT .. "Temp\\PartShaping.tap"   -- the shaping file when only one key or some passes are cut
 
 local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail above
 local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
@@ -299,9 +299,10 @@ local function keyHeight(folder, isPreview)
 end
 
 -- Writes the half's shaping file from its data as it is now, or its preview file. Nothing moves.
--- With onlyKey, a key number, it writes ONE_KEY_FILE instead, which cuts just that key.
+-- With onlyKey, a key number, or onlyPasses (see KeyToolpaths.build), it writes PART_FILE instead,
+-- which cuts just that.
 -- Returns nil, or why the file could not be made.
-local function makeToolpath(folder, isPreview, onlyKey)
+local function makeToolpath(folder, isPreview, onlyKey, onlyPasses)
     local base = LOGS .. folder .. "\\" .. folder
     local keys = readKeys(folder)
     local missing = {}
@@ -327,7 +328,8 @@ local function makeToolpath(folder, isPreview, onlyKey)
         highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
         edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
         lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR),
-        frontTrimY = frontTrimY(readSession(folder)), settings = settings, onlyKey = onlyKey}
+        frontTrimY = frontTrimY(readSession(folder)), settings = settings, onlyKey = onlyKey,
+        onlyPasses = onlyPasses}
 
     if not job.shoulderLength or not job.keyHeight then
         return "The probe data has no shoulder length or key height. Probe the " .. job.half .. " half again."
@@ -344,7 +346,7 @@ local function makeToolpath(folder, isPreview, onlyKey)
 
     local built, gcode = pcall(KeyToolpaths.build, job)
     if not built then return gcode end
-    local path = onlyKey and ONE_KEY_FILE or base .. (isPreview and PREVIEW or "") .. ".tap"
+    local path = (onlyKey or onlyPasses) and PART_FILE or base .. (isPreview and PREVIEW or "") .. ".tap"
     local file = io.open(path, "w")
     if not file then return "The toolpath file could not be written:\n" .. path end
     file:write(gcode)
@@ -362,7 +364,8 @@ KeyJob.usedShoulder = usedShoulder
 KeyJob.frontTrimY = frontTrimY
 KeyJob.keyHeight = keyHeight
 KeyJob.PREVIEW = PREVIEW
-KeyJob.ONE_KEY_FILE = ONE_KEY_FILE
+KeyJob.PART_FILE = PART_FILE
+KeyJob.PASSES = KeyToolpaths.PASSES
 KeyJob.TOOLPATH_SETTINGS = TOOLPATH_SETTINGS
 KeyJob.FRONT_TRIM_Y = KeyToolpaths.FRONT_TRIM_Y
 KeyJob.questions = questions
