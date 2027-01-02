@@ -402,6 +402,7 @@ function ProbeScripts.M6_ToolChange(inst)
 6. For physical tools:
    - Drops current tool to pocket
    - Picks up new tool
+   - Checks that the clamp really opened (INPUT16) and let go of the tool (INPUT17): 3 tries of 1 second, then it stops
    - Waits for tool present signal (INPUT17)
    - Calls M310 if AutoProbe flag set
 7. Restores FRO/RRO, clears PV 499
@@ -416,6 +417,7 @@ function ProbeScripts.M6_ToolChange(inst)
 | OUTPUT9 | Laser fire |
 | OUTPUT52 | Auto-boot flag |
 | INPUT13 | Spindle running |
+| INPUT16 | Clamp open |
 | INPUT17 | Tool present |
 
 **Quirks:**

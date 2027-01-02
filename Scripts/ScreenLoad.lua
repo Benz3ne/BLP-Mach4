@@ -68,6 +68,10 @@ end,
     DustAutomation()
 end,
 
+[mc.OSIG_SPINDLEON] = function(state)
+    CountToolHours(state)
+end,
+
 [mc.ISIG_INPUT6] = function(state)
     CheckAirPressure()
 end,
@@ -340,8 +344,43 @@ local function describeAge(hours)
     return string.format("%.0f days", hours / 24)
 end
 
+-- ---------- Tool hours ----------
+-- Spindle-on time of each tool since it was replaced, kept in the profile under [ToolHours]:
+-- T12 = hours, T12Replaced = when the Maintenance window last recorded a new one.
+
+local spinningTool = nil  -- {number, startTime} while the spindle is on
+
+local function getToolHours(tool)
+    return tonumber((mc.mcProfileGetString(inst, "ToolHours", "T" .. tool, "0")))
+end
+
+local function setToolHours(tool, hours)
+    mc.mcProfileWriteString(inst, "ToolHours", "T" .. tool, string.format("%.4f", hours))
+end
+
+-- Called when the spindle turns on or off. A tool can't be changed while it is on.
+function CountToolHours(spindleOn)
+    if spindleOn == 1 then
+        spinningTool = {number = math.floor(mc.mcToolGetCurrent(inst)), startTime = os.time()}
+    elseif spinningTool then
+        local hours = (os.time() - spinningTool.startTime) / 3600
+        setToolHours(spinningTool.number, getToolHours(spinningTool.number) + hours)
+        mc.mcProfileFlush(inst)
+        spinningTool = nil
+    end
+end
+
+local function describeToolHours(tool)
+    local replaced = tonumber((mc.mcProfileGetString(inst, "ToolHours", "T" .. tool .. "Replaced", "0")))
+    if replaced == 0 then
+        return string.format("%.1f h counted, no replacement recorded", getToolHours(tool))
+    end
+    return string.format("%.1f h since replaced %s", getToolHours(tool), os.date("%b %d, %Y", replaced))
+end
+
 -- Checklist opened from the Maintenance button: every item, its interval
--- and when it was last done; tick what you've just done and Save.
+-- and when it was last done, then the hours of every cutting tool. Tick what
+-- you've just done and Save.
 function MaintenanceDialog()
     local ok, err = pcall(function()
         local now = os.time()
@@ -378,6 +417,21 @@ function MaintenanceDialog()
             table.insert(rows, {checkbox = checkbox, item = item})
         end
 
+        sizer:Add(wx.wxStaticLine(panel, wx.wxID_ANY), 0, wx.wxEXPAND + wx.wxALL, 10)
+        sizer:Add(wx.wxStaticText(panel, wx.wxID_ANY, "Tool hours (spindle on). Tick a tool when you have put in a new one."),
+                  0, wx.wxLEFT + wx.wxRIGHT, 10)
+
+        local toolRows = {}
+        for tool = 2, 89 do  -- T1 is the touch probe
+            local desc = mc.mcToolGetDesc(inst, tool)
+            if desc and desc ~= "" and not desc:match("^Tool %d") then  -- "Tool 21" is an unused slot
+                local checkbox = wx.wxCheckBox(panel, wx.wxID_ANY,
+                    string.format("T%d  %s:  %s", tool, desc, describeToolHours(tool)))
+                sizer:Add(checkbox, 0, wx.wxLEFT + wx.wxRIGHT + wx.wxTOP, 10)
+                table.insert(toolRows, {checkbox = checkbox, tool = tool})
+            end
+        end
+
         local btnSizer = wx.wxBoxSizer(wx.wxHORIZONTAL)
         btnSizer:Add(wx.wxButton(panel, wx.wxID_OK, "Save"), 0, wx.wxALL, 5)
         btnSizer:Add(wx.wxButton(panel, wx.wxID_CANCEL, "Cancel"), 0, wx.wxALL, 5)
@@ -393,6 +447,13 @@ function MaintenanceDialog()
                 if row.checkbox:GetValue() then
                     mc.mcProfileWriteString(inst, "Maintenance", row.item.id, tostring(now))
                     table.insert(done, row.item.name)
+                end
+            end
+            for _, row in ipairs(toolRows) do
+                if row.checkbox:GetValue() then
+                    setToolHours(row.tool, 0)
+                    mc.mcProfileWriteString(inst, "ToolHours", "T" .. row.tool .. "Replaced", tostring(now))
+                    table.insert(done, string.format("T%d replaced", row.tool))
                 end
             end
             mc.mcProfileFlush(inst)
@@ -3217,8 +3278,8 @@ KEYTOP_SETTINGS = {
     {
         title = "Make Toolpath: Cuts",
         settings = {
-            {var = 573, label = "Top Rough Depth (T15)", unit = "in", default = 0.050,
-             tooltip = "How far below the trimmed wood T15 cuts between the keytops.\nRaise it if glue is left between the keys."},
+            {var = 573, label = "Top Rough Depth (T17)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T17 cuts between the keytops.\nRaise it if glue is left between the keys."},
             {var = 584, label = "Top Finish Depth (T19)", unit = "in", default = 0.050,
              tooltip = "How far below the trimmed wood T19 cuts along the sides of the keytops."},
             {var = 585, label = "Corner Rough Depth (T14)", unit = "in", default = 0.050,
@@ -3226,7 +3287,7 @@ KEYTOP_SETTINGS = {
             {var = 586, label = "Corner Finish Depth (T16)", unit = "in", default = 0.050,
              tooltip = "How far below the trimmed wood the 1/32\" bit cuts in the shoulder corners. It breaks easily when it cuts deep."},
             {var = 574, label = "Top Rough Stock", unit = "in", default = 0.010,
-             tooltip = "What T15 leaves on the sides of the keytops for T19."},
+             tooltip = "What T17 leaves on the sides of the keytops for T19."},
             {var = 575, label = "Front Rough Stock", unit = "in", default = 0.013,
              tooltip = "What T17 leaves on the fronts for T11 and T12."},
             {var = 576, label = "Front Rough Step", unit = "in", default = 0.025,
@@ -3236,8 +3297,8 @@ KEYTOP_SETTINGS = {
     {
         title = "Make Toolpath: Feeds",
         settings = {
-            {var = 577, label = "Top Rough Feed (T15)", unit = "ipm", default = 80,
-             tooltip = "How fast T15 moves while it cuts."},
+            {var = 577, label = "Top Rough Feed (T17)", unit = "ipm", default = 80,
+             tooltip = "How fast T17 moves while it cuts between the keytops."},
             {var = 578, label = "Top Finish Feed (T19)", unit = "ipm", default = 50,
              tooltip = "How fast T19 moves while it cuts."},
             {var = 579, label = "Corner Feed (T14, T16)", unit = "ipm", default = 40,
@@ -3290,6 +3351,7 @@ local function ShowSettings(title, sections)
     scroll:SetScrollRate(0, 20)
     local scrollSizer = wx.wxBoxSizer(wx.wxVERTICAL)
     local inputs = {}
+    local labels = {}
     
     -- Calculate maximum label width for consistent alignment
     local maxLabelWidth = 0
@@ -3338,6 +3400,7 @@ local function ShowSettings(title, sections)
             grid:Add(input, 0, wx.wxEXPAND)
             grid:Add(unit, 0, wx.wxALIGN_LEFT + wx.wxALIGN_CENTER_VERTICAL)
             inputs[setting.var] = input
+            labels[setting.var] = setting.label
         end
         scrollSizer:Add(grid, 0, wx.wxALL + wx.wxEXPAND, 10)
         scrollSizer:Add(wx.wxStaticLine(scroll, wx.wxID_ANY), 0, 
@@ -3366,6 +3429,8 @@ local function ShowSettings(title, sections)
             else
                 value = tonumber(value)
             end
+            local old, new = string.format(VALUE_FORMAT, (mc.mcCntlGetPoundVar(inst, var))), string.format(VALUE_FORMAT, value)
+            if MachineLog and old ~= new then MachineLog.Write("Setting", labels[var], old, new) end
             mc.mcCntlSetPoundVar(inst, var, value)
             mc.mcProfileWriteDouble(inst, "SystemSettings", "PV" .. var, value)
         end

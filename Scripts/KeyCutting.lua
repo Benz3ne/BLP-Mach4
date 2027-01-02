@@ -118,21 +118,25 @@ end
 local function keyOutline(size, shoulderLength, cornerRadius, frontShift)
     local half, r = size.width / 2, cornerRadius
     local shoulderY = DATUM_Y + shoulderLength
+    local function sideX(side, y, isTail)
+        return half - KeyJob.inset(size, side, y + frontShift, isTail)
+    end
+    local leftCorner, rightCorner = -sideX("left", FRONT_Y + r, false), sideX("right", FRONT_Y + r, false)
     local shape = {}
     for step = 0, 6 do      -- front left corner
         local a = math.rad(180 + step * 15)
-        table.insert(shape, {-half + r + r * math.cos(a), FRONT_Y + r + r * math.sin(a)})
+        table.insert(shape, {leftCorner + r + r * math.cos(a), FRONT_Y + r + r * math.sin(a)})
     end
     for step = 0, 6 do      -- front right corner
         local a = math.rad(270 + step * 15)
-        table.insert(shape, {half - r + r * math.cos(a), FRONT_Y + r + r * math.sin(a)})
+        table.insert(shape, {rightCorner - r + r * math.cos(a), FRONT_Y + r + r * math.sin(a)})
     end
-    table.insert(shape, {half, shoulderY})
-    table.insert(shape, {half - size.rightStep, shoulderY})
-    table.insert(shape, {half - size.rightStep, TAIL_Y})
-    table.insert(shape, {-half + size.leftStep, TAIL_Y})
-    table.insert(shape, {-half + size.leftStep, shoulderY})
-    table.insert(shape, {-half, shoulderY})
+    table.insert(shape, {sideX("right", shoulderY, false), shoulderY})
+    table.insert(shape, {sideX("right", shoulderY, true), shoulderY})
+    table.insert(shape, {sideX("right", TAIL_Y, true), TAIL_Y})
+    table.insert(shape, {-sideX("left", TAIL_Y, true), TAIL_Y})
+    table.insert(shape, {-sideX("left", shoulderY, true), shoulderY})
+    table.insert(shape, {-sideX("left", shoulderY, false), shoulderY})
     table.insert(shape, shape[1])
 
     local outline = {}
@@ -259,6 +263,7 @@ local function readHalf(piano, name)
         usedShoulder, cornerRadius, frontTrimY = KeyJob.usedShoulder(folder, half.isPreview)
     end
     half.frontShift = (frontTrimY or KeyJob.frontTrimY(session)) - KeyJob.FRONT_TRIM_Y
+    half.inset = KeyJob.inset
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
     half.shoulderY = half.shoulder and DATUM_Y + half.frontShift + half.shoulder
     half.keyHeight = KeyJob.keyHeight(folder, half.isPreview)

@@ -31,10 +31,11 @@ for _, setting in pairs(KeyToolpaths.SETTINGS) do table.insert(TOOLPATH_SETTINGS
 
 local PREVIEW = "_Preview"         -- added to a half's name for its preview file
 
-local ONE_KEY_FILE = ROOT .. "Temp\\OneKey.tap"    -- the shaping file of a single key
+local PART_FILE = ROOT .. "Temp\\PartShaping.tap"   -- the shaping file when only one key or some passes are cut
 
-local BAND_SPLIT_Y = 1.0            -- side probes: front of the key below, tail above
-local LIP_Y = -0.5                  -- side probes below this touch the rounded lip
+local BAND_SPLIT_Y = 0.6            -- side probes: front of the key below, tail above
+local WEAR = 0.020                  -- a front reading this far inside the outermost one is on worn wood
+local SMALLEST_SPREAD = 0.15        -- readings need about 0.5" between them to show an angle
 
 
 -- ---------- Reading files ----------
@@ -87,66 +88,98 @@ local function shoulders(key)
     return left, right
 end
 
-local function rotate(x, y, degrees, cx, cy)
-    local c, s = math.cos(math.rad(degrees)), math.sin(math.rad(degrees))
-    return (x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy
+-- Parallel straight lines through lists of readings, one for each list. Returns functions that give
+-- each line's X at a Y, and the slope they share (X per inch of Y). usualSlope is for readings that
+-- are too close together to show a slope.
+local function parallelLines(lists, usualSlope)
+    local middles, product, spread = {}, 0, 0
+    for i, list in ipairs(lists) do
+        local x, y = 0, 0
+        for _, p in ipairs(list) do x, y = x + p.x / #list, y + p.y / #list end
+        for _, p in ipairs(list) do
+            product = product + (p.x - x) * (p.y - y)
+            spread = spread + (p.y - y) ^ 2
+        end
+        middles[i] = {x = x, y = y}
+    end
+    local slope = spread >= SMALLEST_SPREAD and product / spread or usualSlope
+    local lines = {}
+    for i, middle in ipairs(middles) do
+        lines[i] = function(y) return middle.x + slope * (y - middle.y) end
+    end
+    return lines, slope
+end
+
+local function splitSide(side)
+    local front, tail = {}, {}
+    for _, p in ipairs(side) do table.insert(p.y > BAND_SPLIT_Y and tail or front, p) end
+    return front, tail
+end
+
+-- The front readings without those on worn wood, which are well inside the outermost one along the
+-- tail's slope. sign is -1 for the left side and 1 for the right.
+local function withoutWear(front, tailSlope, sign)
+    local function out(p) return (p.x - tailSlope * p.y) * sign end
+    local outermost = -math.huge
+    for _, p in ipairs(front) do outermost = math.max(outermost, out(p)) end
+    local good = {}
+    for _, p in ipairs(front) do
+        if out(p) >= outermost - WEAR then table.insert(good, p) end
+    end
+    return good
+end
+
+local function joined(a, b)
+    return table.move(b, 1, #b, #a + 1, table.move(a, 1, #a, 1, {}))
 end
 
 -- Size and position of one key from its probed points.
--- Keep in sync with calculate_key_params() in KeytopParametricUpdate.py.
+-- Two shoulders: the front and the tail each have their own angle, and each has parallel sides.
+-- One shoulder: the side without it is one straight line, the tail's other side is parallel to that,
+-- and the front edge below the shoulder has its own angle. Key 88 has two straight parallel sides.
 local function measureKey(key, points)
-    local left, right, front = points[1], points[2], points[3]
-    if #left == 0 or #right == 0 then return nil end
+    local leftFront, leftTail = splitSide(points[1])
+    local rightFront, rightTail = splitSide(points[2])
+    if #leftFront == 0 or #rightFront == 0 or #leftTail < 2 or #rightTail < 2 then return nil end
 
-    if #front == 0 then
-        local leftX, rightX = math.huge, -math.huge
-        for _, p in ipairs(left) do leftX = math.min(leftX, p.x) end
-        for _, p in ipairs(right) do rightX = math.max(rightX, p.x) end
-        front = {{x = leftX, y = -1.2}, {x = rightX, y = -1.2}}
-    end
-
-    local cx, cy, count = 0, 0, 0
-    for _, side in ipairs({left, right, front}) do
-        for _, p in ipairs(side) do cx, cy, count = cx + p.x, cy + p.y, count + 1 end
-    end
-    cx, cy = cx / count, cy / count
-    local angle = ProbeScripts.OptimizeKeyAngle(left, right, front)
-
-    -- Outermost reading on the flat front of the key, and the first reading on the tail.
-    -- sign is -1 for the left wall and 1 for the right wall.
-    local function wall(side, sign)
-        local flat, anyFront, tail, tailY = nil, nil, nil, math.huge
-        for _, p in ipairs(side) do
-            local x, y = rotate(p.x, p.y, angle, cx, cy)
-            if p.y > BAND_SPLIT_Y then
-                if y < tailY then tail, tailY = x, y end
-            else
-                if not anyFront or x * sign > anyFront * sign then anyFront = x end
-                if y >= LIP_Y and (not flat or x * sign > flat * sign) then flat = x end
-            end
-        end
-        return flat or anyFront, tail
-    end
-    local leftFront, leftTail = wall(left, -1)
-    local rightFront, rightTail = wall(right, 1)
-    if not (leftFront and rightFront and leftTail and rightTail) then return nil end
-
-    local frontYs = {}
-    for _, p in ipairs(front) do
-        local _, y = rotate(p.x, p.y, angle, cx, cy)
-        table.insert(frontYs, y)
-    end
-    local frontY = ProbeScripts.Median(frontYs)
-    local x1 = rotate(leftFront, frontY, -angle, cx, cy)
-    local x2 = rotate(rightFront, frontY, -angle, cx, cy)
+    local tails, tailSlope = parallelLines({leftTail, rightTail})
+    leftFront = withoutWear(leftFront, tailSlope, -1)
+    rightFront = withoutWear(rightFront, tailSlope, 1)
 
     local hasLeft, hasRight = shoulders(key)
+    local fronts, frontSlope, slope     -- slope is the key's own: the front's with two shoulders, else the straight side's
+    if hasLeft and hasRight then
+        fronts, frontSlope = parallelLines({leftFront, rightFront}, tailSlope)
+        slope = frontSlope
+    else
+        tails, tailSlope = parallelLines({
+            hasLeft and leftTail or joined(leftFront, leftTail),
+            hasRight and rightTail or joined(rightFront, rightTail),
+        })
+        slope = tailSlope
+        fronts, frontSlope = {tails[1], tails[2]}, tailSlope
+        local edge
+        if hasLeft then
+            edge, frontSlope = parallelLines({leftFront}, tailSlope)
+            fronts[1] = edge[1]
+        elseif hasRight then
+            edge, frontSlope = parallelLines({rightFront}, tailSlope)
+            fronts[2] = edge[1]
+        end
+    end
+
+    local square = math.cos(math.atan(slope))       -- from a width along X to one square to the key
+    local widthY, stepY = KeyToolpaths.WIDTH_Y, KeyToolpaths.STEP_Y
+    local left, right = fronts[1](widthY), fronts[2](widthY)
+    local toStep = slope * (stepY - widthY)         -- how far X moves along the key between those Ys
     return {
-        x = (x1 + x2) / 2,
-        angle = -angle,
-        width = rightFront - leftFront,
-        leftStep = hasLeft and leftTail - leftFront or 0,
-        rightStep = hasRight and rightFront - rightTail or 0,
+        x = (left + right) / 2 + slope * (KeyToolpaths.DATUM_Y - widthY),
+        angle = -math.deg(math.atan(slope)),
+        width = (right - left) * square,
+        leftStep = hasLeft and (tails[1](stepY) - left - toStep) * square or 0,
+        rightStep = hasRight and (right + toStep - tails[2](stepY)) * square or 0,
+        frontLean = frontSlope - slope,
+        tailLean = tailSlope - slope,
     }
 end
 
@@ -159,20 +192,11 @@ local function readProbedPoints(path)
         local key, direction, x, y = line:match("^[%d.]+,(%d+),(%d),([^,]+),([^,]+)")
         if key then
             key, direction = tonumber(key), tonumber(direction)
-            points[key] = points[key] or {{}, {}, {}, {}, {}, lines = ""}
+            points[key] = points[key] or {{}, {}, {}, {}, {}}
             table.insert(points[key][direction], {x = tonumber(x), y = tonumber(y)})
-            points[key].lines = points[key].lines .. line
         end
     end
     return points
-end
-
-local sizeCache = {}        -- finding a key's angle is slow, so it is done once per set of probed points
-
-local function cachedSize(number, points)
-    local id = number .. points.lines
-    sizeCache[id] = sizeCache[id] or measureKey(number, points)
-    return sizeCache[id]
 end
 
 -- The latest probing session in a half's report, and when each step last happened
@@ -201,7 +225,7 @@ local function readKeys(folder)
     local keys = {}
     for position, number in ipairs(whiteKeys(folder:match("%a+$"))) do
         keys[position] = {number = number, points = points[number],
-            size = points[number] and cachedSize(number, points[number])}
+            size = points[number] and measureKey(number, points[number])}
     end
     return keys
 end
@@ -299,9 +323,10 @@ local function keyHeight(folder, isPreview)
 end
 
 -- Writes the half's shaping file from its data as it is now, or its preview file. Nothing moves.
--- With onlyKey, a key number, it writes ONE_KEY_FILE instead, which cuts just that key.
+-- With onlyKey, a key number, or onlyPasses (see KeyToolpaths.build), it writes PART_FILE instead,
+-- which cuts just that.
 -- Returns nil, or why the file could not be made.
-local function makeToolpath(folder, isPreview, onlyKey)
+local function makeToolpath(folder, isPreview, onlyKey, onlyPasses)
     local base = LOGS .. folder .. "\\" .. folder
     local keys = readKeys(folder)
     local missing = {}
@@ -327,7 +352,8 @@ local function makeToolpath(folder, isPreview, onlyKey)
         highestKeyHeight = mc.mcCntlGetPoundVar(inst, HIGHEST_HEIGHT_VAR),
         edgeChamfer = mc.mcCntlGetPoundVar(inst, EDGE_CHAMFER_VAR),
         lipFillet = mc.mcCntlGetPoundVar(inst, LIP_FILLET_VAR),
-        frontTrimY = frontTrimY(readSession(folder)), settings = settings, onlyKey = onlyKey}
+        frontTrimY = frontTrimY(readSession(folder)), settings = settings, onlyKey = onlyKey,
+        onlyPasses = onlyPasses}
 
     if not job.shoulderLength or not job.keyHeight then
         return "The probe data has no shoulder length or key height. Probe the " .. job.half .. " half again."
@@ -344,7 +370,7 @@ local function makeToolpath(folder, isPreview, onlyKey)
 
     local built, gcode = pcall(KeyToolpaths.build, job)
     if not built then return gcode end
-    local path = onlyKey and ONE_KEY_FILE or base .. (isPreview and PREVIEW or "") .. ".tap"
+    local path = (onlyKey or onlyPasses) and PART_FILE or base .. (isPreview and PREVIEW or "") .. ".tap"
     local file = io.open(path, "w")
     if not file then return "The toolpath file could not be written:\n" .. path end
     file:write(gcode)
@@ -362,7 +388,9 @@ KeyJob.usedShoulder = usedShoulder
 KeyJob.frontTrimY = frontTrimY
 KeyJob.keyHeight = keyHeight
 KeyJob.PREVIEW = PREVIEW
-KeyJob.ONE_KEY_FILE = ONE_KEY_FILE
+KeyJob.PART_FILE = PART_FILE
+KeyJob.inset = KeyToolpaths.inset
+KeyJob.PASSES = KeyToolpaths.PASSES
 KeyJob.TOOLPATH_SETTINGS = TOOLPATH_SETTINGS
 KeyJob.FRONT_TRIM_Y = KeyToolpaths.FRONT_TRIM_Y
 KeyJob.questions = questions

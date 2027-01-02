@@ -1468,6 +1468,15 @@ function ProbeScripts.M6_ToolChange(inst)
         end
     end
 
+    -- This script keeps running after Stop, so end it here
+    local function EndIfStopped()
+        if mc.mcCntlGetState(inst) == mc.MC_STATE_IDLE then
+            mc.mcSignalSetState(mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2), 0)     -- keep hold of the tool
+            RestoreOverrides()
+            error("MACHINE_STOPPED", 0)
+        end
+    end
+
     -- Input14 is HIGH when the spindle is at RPM 0
     local function WaitForSpindleStop()
         local hInput14 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT14)
@@ -1477,12 +1486,37 @@ function ProbeScripts.M6_ToolChange(inst)
                 AbortToolChange("Tool change stopped - spindle not at RPM 0 after 30 seconds")
             end
             wx.wxMilliSleep(50)
-            -- This script keeps running after Stop, so end it here
-            if mc.mcCntlGetState(inst) == mc.MC_STATE_IDLE then
-                RestoreOverrides()
-                error("MACHINE_STOPPED", 0)
-            end
+            EndIfStopped()
         end
+    end
+
+    -- Opens the clamp and waits until it is open and the spindle holds no tool (normally 0.2 to
+    -- 0.5 seconds). On 2027-01-01 the clamp never moved although Output2 was on, so it tries
+    -- 3 times, switching the output off in between. Each try is in the machine log.
+    local function OpenClamp(failMessage)
+        local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
+        local hClampOpen = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT16)
+        local hToolPresent = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT17)
+
+        for try = 1, 3 do
+            mc.mcSignalSetState(hOutput2, 1)
+            local startTime = os.clock()
+            while os.clock() - startTime < 1 do
+                if mc.mcSignalGetState(hClampOpen) == 1 and mc.mcSignalGetState(hToolPresent) == 0 then
+                    if MachineLog then MachineLog.Write("Macro", "Clamp opened", "", "", string.format("try %d, after %.2f s", try, os.clock() - startTime)) end
+                    return
+                end
+                wx.wxMilliSleep(50)
+                EndIfStopped()
+            end
+            if MachineLog then
+                MachineLog.Write("Macro", "Clamp did not open", "", "", string.format("try %d, clamp open = %d, tool in spindle = %d",
+                    try, mc.mcSignalGetState(hClampOpen), mc.mcSignalGetState(hToolPresent)))
+            end
+            mc.mcSignalSetState(hOutput2, 0)
+            wx.wxMilliSleep(500)
+        end
+        AbortToolChange(failMessage)
     end
 
     -- Save automation states and disable during tool change
@@ -1531,8 +1565,11 @@ function ProbeScripts.M6_ToolChange(inst)
         return 0
     end
 
-    -- T1 (touch probe) cable disconnect dialog - must show BEFORE any movement
+    -- T1 (touch probe): go above its holder, where the cable is also connected, then ask to disconnect it
     if current == 1 and requested ~= 1 then
+        GcodeExecuteWait("G90 G53 G0 Z0")
+        GcodeExecuteWait(string.format("G90 G53 G0 X%.4f Y%.4f",
+            mc.mcToolGetDataExDbl(inst, 1, "XToolChange"), mc.mcToolGetDataExDbl(inst, 1, "YToolChange") - PULLOUT_DIST))
         local result = wx.wxMessageBox(
             "Ensure the probe cable is DISCONNECTED and stowed before continuing.",
             "Probe Cable Check",
@@ -1543,6 +1580,7 @@ function ProbeScripts.M6_ToolChange(inst)
             mc.mcCntlSetPoundVar(inst, 499, 0)
             error("Tool change cancelled - probe cable not disconnected")
         end
+        EndIfStopped()
     end
 
     -- Helper function to drop current physical tool
@@ -1570,19 +1608,8 @@ function ProbeScripts.M6_ToolChange(inst)
         GcodeExecuteWait(string.format("G90 G53 G1 Y%.4f F%.1f", pocketY, APPROACH_FEED))
 
         -- Unlock clamp
-        local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
-        mc.mcSignalSetState(hOutput2, 1)
-
-        -- Wait in 100ms cycles until INPUT17 goes LOW and OUTPUT2 reads HIGH
-        local hInput17 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT17)
-        while true do
-            local in17  = mc.mcSignalGetState(hInput17)
-            local out2  = mc.mcSignalGetState(hOutput2)
-            if in17 == 0 and out2 == 1 then
-                break
-            end
-            wx.wxMilliSleep(100)
-        end
+        OpenClamp(string.format("Tool change stopped - the spindle did not release T%d after 3 tries. " ..
+            "It is still in its rack pocket: jog Y- at least %.1f\" before moving Z or homing", current, PULLOUT_DIST))
         wx.wxMilliSleep(100)
 
         -- Always retract to Z0 after dropping (required for air nozzle sequence)
@@ -1691,8 +1718,8 @@ function ProbeScripts.M6_ToolChange(inst)
         -- Open clamp
         mc.mcSpindleSetDirection(inst, 0)
         WaitForSpindleStop()
-        local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
-        mc.mcSignalSetState(hOutput2, 1)
+        OpenClamp(string.format("Tool change stopped before picking up T%d - the clamp did not open after 3 tries, " ..
+            "or there is already a tool in the spindle", requested))
     end
 
     -- Get tool pocket position
@@ -1762,12 +1789,7 @@ function ProbeScripts.M6_ToolChange(inst)
         mc.mcToolSetCurrent(inst, 0)
         mc.mcCntlSetPoundVar(inst, 550, 0)
         mc.mcCntlGcodeExecuteWait(inst, "G49")
-        -- Restore FRO and RRO before error
-        mc.mcCntlSetFRO(inst, savedFRO)
-        mc.mcCntlSetRRO(inst, savedRRO)
-        -- Clear M6 in-progress flag
-        mc.mcCntlSetPoundVar(inst, 499, 0)
-        error(string.format("Failed to pick up T%d - tool presence not detected", requested))
+        AbortToolChange(string.format("Failed to pick up T%d - tool presence not detected", requested))
     end
 
     -- Pullout movement
@@ -5919,6 +5941,35 @@ local function ProbeForShaping(inst, logsDir, folders, writeReport)
     return fixtureID, angleDegrees
 end
 
+-- The window for running only some of the shaping passes. Returns {[key of a pass] = true} for the
+-- ticked ones and the list of their names, or nil if nothing should run.
+local function ChoosePasses(inst, passes)
+    local fields = {
+        {type = "instructions",
+         text = "Tick the passes to run. They run in this order.\n" ..
+            "Leave a pass out only if these keys already had it. Otherwise the next bit has to cut much more, and can break or pull the plastic off."}
+    }
+    for _, pass in ipairs(passes) do
+        table.insert(fields, {type = "checkbox", key = pass.key, label = pass.label, default = 0, persist = false})
+    end
+    local params = ProbeScripts.ShowDialog(inst, "Choose Passes", fields, "ChoosePasses",
+        {width = 450, buttonLabels = {ok = "Run these passes"}})
+    if not params then return nil end
+
+    local chosen, names = {}, {}
+    for _, pass in ipairs(passes) do
+        if params[pass.key] then
+            chosen[pass.key] = true
+            table.insert(names, pass.label)
+        end
+    end
+    if #names == 0 then
+        wx.wxMessageBox("No pass is ticked, so there is nothing to run.", "No Passes", wx.wxOK + wx.wxICON_WARNING)
+        return nil
+    end
+    return chosen, names
+end
+
 function ProbeScripts.FinalKeytopShaping(inst)
     if not ProbeScripts.CheckProbePositions(inst) then return end
     ProbeScripts.StopIfNotHomed(inst)
@@ -5981,11 +6032,10 @@ function ProbeScripts.FinalKeytopShaping(inst)
     for folderName in folders:gmatch("[^\r\n]+") do
         local folderPath = logsDir .. "\\" .. folderName
         -- Look for shaping .tap files (named {piano_id}.tap where piano_id ends in _Upper or _Lower)
-        local fileHandle = io.popen('dir "' .. folderPath .. '\\*.tap" /b /o-d 2>nul')
-        local files = fileHandle:read("*a")
-        fileHandle:close()
-
-        for fileName in files:gmatch("[^\r\n]+") do
+        -- wxDir, because starting a "dir" command for every folder delays the window
+        local dir = wx.wxDir(folderPath)
+        local found, fileName = dir:GetFirst("*.tap", wx.wxDIR_FILES)
+        while found do
             -- Include files containing _Upper or _Lower anywhere (covers variants like _front_only)
             if fileName:match("_Upper") or fileName:match("_Lower") then
                 local displayName = fileName:gsub("%.tap$", "")
@@ -5996,6 +6046,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
                     path = folderPath .. "\\" .. fileName
                 })
             end
+            found, fileName = dir:GetNext()
         end
     end
 
@@ -6019,9 +6070,19 @@ function ProbeScripts.FinalKeytopShaping(inst)
          validateMsg = "Must be between 1-88"}
     }
 
-    local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping", {width = 450})
+    local params = ProbeScripts.ShowDialog(inst, "Final Keytop Shaping", fields, "FinalKeytopShaping",
+        {width = 450, buttonLabels = {ok = "Run all passes", alt = "Choose passes..."}})
     if not params then return end
     local oneKey = params.shapeOneKey and math.floor(params.keyNumber) or nil
+
+    local KeyJob = dofile("C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\KeyJob.lua")
+    local somePasses = nil
+    local passNames = {}
+    if params.dialogButton == "alt" then
+        somePasses, passNames = ChoosePasses(inst, KeyJob.PASSES)
+        if not somePasses then return end
+    end
+    local isPart = oneKey or somePasses
 
     local savedPosition = nil
     if params.skipProbing then
@@ -6167,10 +6228,8 @@ function ProbeScripts.FinalKeytopShaping(inst)
     -- ========== MAKE THE TOOLPATH ==========
 
     -- The half's own file is made again from its data as it is now, so an outdated one is
-    -- never cut. Any other file the operator picked is used as it is. One key always gets a new file.
-    if oneKey or shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
-        local KeyJob = dofile("C:\\Mach4Hobby\\Profiles\\BLP\\Scripts\\KeyJob.lua")
-
+    -- never cut. Any other file the operator picked is used as it is. One key or some passes always get a new file.
+    if isPart or shapingFilePath == logsDir .. "\\" .. pianoFolder .. "\\" .. pianoFolder .. ".tap" then
         local questions = KeyJob.questions(pianoFolder)
         if #questions > 0 then
             local result = wx.wxMessageBox(string.format("%s\n\n%s\n\nContinue?", pianoFolder, table.concat(questions, "\n\n")),
@@ -6182,7 +6241,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             end
         end
 
-        local problem = KeyJob.makeToolpath(pianoFolder, false, oneKey)
+        local problem = KeyJob.makeToolpath(pianoFolder, false, oneKey, somePasses)
         if problem then
             wx.wxMessageBox(string.format("The toolpath for %s can't be made, so nothing will be cut.\n\n%s", pianoFolder, problem),
                 "No Toolpath", wx.wxOK + wx.wxICON_ERROR)
@@ -6190,7 +6249,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
             mc.mcCntlGcodeExecuteWait(inst, "G69")
             return false
         end
-        if oneKey then shapingFilePath = KeyJob.ONE_KEY_FILE end
+        if isPart then shapingFilePath = KeyJob.PART_FILE end
         writeReport("Toolpath made from the current probe data")
     end
 
@@ -6237,7 +6296,7 @@ function ProbeScripts.FinalKeytopShaping(inst)
 
     local tempDir = "C:\\Mach4Hobby\\Profiles\\BLP\\Temp"
     -- The Key Cutting page follows FinalShapingWithBlowOff.tap as the whole half's file
-    local queuedFilePath = tempDir .. (oneKey and "\\OneKeyWithBlowOff.tap" or "\\FinalShapingWithBlowOff.tap")
+    local queuedFilePath = tempDir .. (isPart and "\\PartWithBlowOff.tap" or "\\FinalShapingWithBlowOff.tap")
     local tempFile = io.open(queuedFilePath, "w")
     if not tempFile then
         wx.wxMessageBox("Failed to create shaping G-code file with blow-off.", "Error", wx.wxOK + wx.wxICON_ERROR)
@@ -6261,7 +6320,9 @@ function ProbeScripts.FinalKeytopShaping(inst)
     end
 
     -- Update the piano's log file (after marker created so we can log success)
-    writeReport(oneKey and string.format("===== Single Key Shaping Started ===== key %d", oneKey) or "===== Final Shaping Started =====")
+    writeReport(isPart and "===== Partial Shaping Started =====" or "===== Final Shaping Started =====")
+    if oneKey then writeReport(string.format("Only key %d", oneKey)) end
+    if somePasses then writeReport("Only these passes: " .. table.concat(passNames, "; ")) end
     if fixtureID then writeReport(string.format("Fixture ID: %d", fixtureID)) end
     writeReport(string.format("Section: %s", keySection or "Unknown"))
     writeReport(string.format("G-code file: %s", shapingFilePath))

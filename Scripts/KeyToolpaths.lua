@@ -18,11 +18,16 @@ local KeyToolpaths = {}
 
 local PLASTIC = 0.070           -- thickness of the glued keytop plastic
 
+local ROUGH_DIAMETER = 0.4724   -- T17, the upcut that does both roughing passes. Change it when a new size goes in.
+local ROUGH_RADIUS = ROUGH_DIAMETER / 2
+
 local CUTS = {
-    topRough = {name = "TOP FACE ROUGH", tool = 15, diameter = 0.5, kind = "FLAT END MILL",
+    topRough = {name = "TOP FACE ROUGH", tool = 17, diameter = ROUGH_DIAMETER, kind = "FLAT END MILL",
         rpm = 18000, feed = 80, rampFeed = 100, plungeFeed = 50,
-        above = -0.040, offset = 0.260, stepover = 0.200, rampAngle = 4,
-        cornerRadius = 0.063, joinLength = 0.400, backY = 4.73, frontY = -1.27, startX = 0.2745, endX = 45.6455,
+        above = -0.040, stepover = 0.200, rampAngle = 4,
+        cornerRadius = 0.063, joinLength = 0.400,
+        backY = 4.98 - ROUGH_RADIUS, frontY = -1.52 + ROUGH_RADIUS,
+        startX = 0.0245 + ROUGH_RADIUS, endX = 45.8955 - ROUGH_RADIUS,
         retract = 0.57, clearance = 0.97},
 
     topFinish = {name = "TOP FACE FINISH", tool = 19, diameter = 0.228, kind = "FLAT END MILL",
@@ -54,10 +59,11 @@ local CUTS = {
         extraOffsets = {0.005, 0}, cornerRadius = 0,
         backY = 4.9427, startX = 0.174, endX = 45.746, retract = 0.47, clearance = 0.87},
 
-    frontRough = {name = "FRONT FACE ROUGH", tool = 17, diameter = 0.4724, kind = "FLAT END MILL",
+    frontRough = {name = "FRONT FACE ROUGH", tool = 17, diameter = ROUGH_DIAMETER, kind = "FLAT END MILL",
         rpm = 20000, feed = 40, returnFeed = 100, plungeFeed = 50,
-        firstDepth = 0.600, bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025, turnRadius = 0.025, trimRadius = 0.010,
-        startY = -1.650, firstY = -1.550, lastY = -1.366, startX = 0.686, endX = 45.360,
+        bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025, turnRadius = 0.025, trimRadius = 0.010,
+        startY = -1.4138 - ROUGH_RADIUS, firstY = -1.3138 - ROUGH_RADIUS, lastY = -1.0048 - ROUGH_RADIUS,
+        startX = 0.4498 + ROUGH_RADIUS, endX = 45.5962 - ROUGH_RADIUS,
         retract = 0.27, clearance = 0.67},
 
     frontLeft = {name = "FRONT LEFT FINISH", tool = 11, diameter = 0.5, kind = "FLAT END MILL",
@@ -130,6 +136,9 @@ local NEIGHBOR_CLEARANCE = 0.080
 local DATUM_Y = -1.25           -- shoulder length and key rotation start here
 local LIP = 0.100               -- the keytop sticks out this far in front of the datum
 local TAIL_LENGTH = 6.3         -- datum to past the back of the plastic
+local WIDTH_Y = -0.35           -- where a key's width is measured: the middle of its front
+local STEP_Y = 0.5              -- where each side's shoulder step is measured: just behind the shoulders
+KeyToolpaths.DATUM_Y, KeyToolpaths.WIDTH_Y, KeyToolpaths.STEP_Y = DATUM_Y, WIDTH_Y, STEP_Y
 
 -- The Y numbers in this file fit fronts trimmed at FRONT_TRIM_Y. When a half was trimmed
 -- somewhere else, everything at the front moves with it by frontShift, which build() sets.
@@ -245,32 +254,53 @@ local function mirrored(path)
     return result
 end
 
+-- How far one side of a key is inside a straight line along its width, at this Y of the fixture.
+-- A side without a shoulder is that line. On the other sides, the front and the tail each have their
+-- own angle: frontLean and tailLean are how far they go right per inch of Y.
+function KeyToolpaths.inset(size, side, y, isTail)
+    local step = side == "left" and size.leftStep or size.rightStep
+    local toRight = side == "left" and 1 or -1
+    if step == 0 then return 0 end
+    if isTail then return step + toRight * size.tailLean * (y - STEP_Y) end
+    return toRight * size.frontLean * (y - WIDTH_Y)
+end
+
+-- The same for a Y in the key's own coordinates, measured from the key's center line
+local function halfWidth(size, side, y, isTail)
+    return size.width / 2 - KeyToolpaths.inset(size, side, y + DATUM_Y + frontShift, isTail)
+end
+
 -- The tool's path down one side of a key, from the tail to the front, at "offset" from
 -- the finished edge. side is "left" or "right". lipRadius rounds the front corner.
 -- clearance (optional) = {shoulder, tail} holds the tool further out at the shoulder.
 local function sidePath(key, side, offset, shoulderLength, lipRadius, clearance)
     local size = key.size
     local step = side == "left" and size.leftStep or size.rightStep
-    local edge = -size.width / 2
-    local tail = edge + step - offset
+    local lean = side == "left" and size.tailLean or -size.tailLean
     local shoulder = shoulderLength + (clearance and clearance.shoulder or 0)
+    local function tail(y) return -halfWidth(size, side, y, true) - offset * math.sqrt(1 + lean ^ 2) end
+    local function front(y) return -halfWidth(size, side, y, false) end
+    local edge = front(shoulder)
 
     -- Drawn for the left side, then mirrored for the right
-    local path = {point(tail, TAIL_LENGTH)}
-    if step > offset then
-        table.insert(path, point(tail - (clearance and clearance.tail or 0), shoulder + offset))
+    local path = {point(tail(TAIL_LENGTH), TAIL_LENGTH)}
+    if step > 0 and tail(shoulder + offset) > edge then
+        table.insert(path, point(tail(shoulder + offset) - (clearance and clearance.tail or 0), shoulder + offset))
         table.insert(path, point(edge, shoulder + offset))
         table.insert(path, point(edge - offset, shoulder, {x = edge, y = shoulder, ccw = true}))
     elseif step > 0 then
         -- The shoulder is narrower than the tool's offset: the tool only rolls around its corner
-        local rise = math.sqrt(offset ^ 2 - (offset - step) ^ 2)
-        table.insert(path, point(tail, shoulder + rise))
+        local out = edge - tail(shoulder)
+        local slant = 1 + lean ^ 2
+        local rise = (out * lean + math.sqrt(slant * offset ^ 2 - out ^ 2)) / slant
+        table.insert(path, point(tail(shoulder + rise), shoulder + rise))
         table.insert(path, point(edge - offset, shoulder, {x = edge, y = shoulder, ccw = true}))
     end
-    table.insert(path, point(edge - offset, -LIP + lipRadius))
+    local corner = front(-LIP + lipRadius)
+    table.insert(path, point(corner - offset, -LIP + lipRadius))
     if lipRadius > 0 then
-        table.insert(path, point(edge + lipRadius, -LIP - offset,
-            {x = edge + lipRadius, y = -LIP + lipRadius, ccw = true}))
+        table.insert(path, point(corner + lipRadius, -LIP - offset,
+            {x = corner + lipRadius, y = -LIP + lipRadius, ccw = true}))
     end
     return place(size, side == "left" and path or mirrored(path))
 end
@@ -307,6 +337,7 @@ end
 local function newProgram(job)
     local program = {lines = {}}
     local x, y, z
+    local isFirstPass = true
 
     function program.add(format, ...)
         table.insert(program.lines, string.format(format, ...))
@@ -351,7 +382,8 @@ local function newProgram(job)
     function program.start(cut, firstPoint)
         program.add("")
         program.add("(%s %s)", job.half:sub(1, 1), cut.name)
-        if cut ~= CUTS.topRough then program.add("M1") end
+        if not isFirstPass then program.add("M1") end
+        isFirstPass = false
         program.add("T%d M6", cut.tool)
         program.add("S%d %s", cut.rpm, cut.reverse and "M4" or "M3")
         program.add("G17 G90 G94")
@@ -497,14 +529,15 @@ local function cornerPasses(program, job, cut, feed, moveTo, lift)
             local size = key.size
             local step = side == "left" and size.leftStep or size.rightStep
             if step > 0 then
-                local tail = -size.width / 2 + step
                 local near, far = cut.offset, cut.reach
-                local wallX, wallY = tail - near, job.shoulderLength + near
-                local farX, farY = tail - far, job.shoulderLength + far
+                local wallY, farY = job.shoulderLength + near, job.shoulderLength + far
+                local function tail(y) return -halfWidth(size, side, y, true) end
+                local wallX, farWallX = tail(wallY) - near, tail(farY) - near
+                local farX = tail(wallY) - far
                 -- Quarter circles lead on and off, so the tool meets and leaves the edges in line with them
                 local path = {
-                    point(wallX - cut.lead, farY + cut.lead),
-                    point(wallX, farY, {x = wallX - cut.lead, y = farY, ccw = false}),
+                    point(farWallX - cut.lead, farY + cut.lead),
+                    point(farWallX, farY, {x = farWallX - cut.lead, y = farY, ccw = false}),
                     point(wallX, wallY),
                     point(farX, wallY),
                     point(farX - cut.lead, wallY + cut.lead, {x = farX, y = wallY + cut.lead, ccw = false}),
@@ -563,7 +596,7 @@ local function chamfer(program, job)
     program.finish(cut)
 end
 
--- The front depths: part way down first, then the bottom. On tall keys the rest is deeper
+-- The depths of the front finish: part way down first, then the bottom. On tall keys the rest is deeper
 -- than the first cut, so it is cut in two equal steps to stay gentle on the glued fronts.
 local function frontDepths(job, cut)
     local first = job.keyHeight + PLASTIC - cut.firstDepth
@@ -573,8 +606,8 @@ local function frontDepths(job, cut)
     return {first, cut.bottomZ}
 end
 
--- Removes the front plastic between keys, working back in thin cuts from left to right,
--- so the tool always cuts conventionally. It returns through the space it has just cleared.
+-- Removes the front plastic between keys, working back at full depth in thin cuts from right to
+-- left, so the tool always climb mills. It returns through the space it has just cleared.
 local function frontRough(program, job)
     local cut = CUTS.frontRough
     local startX, endX = cutEnds(job, cut)
@@ -585,8 +618,9 @@ local function frontRough(program, job)
     local function limit(key, side, y)
         local lip = job.lipFillet
         local ahead = math.max(0, DATUM_Y + frontShift - LIP + lip - y)
-        local x = key.size.width / 2 - lip + math.sqrt((reach + lip) ^ 2 - ahead ^ 2)
-        return place(key.size, {point(side == "left" and -x or x, y - DATUM_Y - frontShift)})[1].x
+        local keyY = y - DATUM_Y - frontShift
+        local x = halfWidth(key.size, side, keyY, false) - lip + math.sqrt((reach + lip) ^ 2 - ahead ^ 2)
+        return place(key.size, {point(side == "left" and -x or x, keyY)})[1].x
     end
 
     for gap = 0, #job.keys do
@@ -596,42 +630,41 @@ local function frontRough(program, job)
                 rightKey and limit(rightKey, "left", y) or endX
         end
         local rows = math.ceil((lastY - firstY) / cut.stepover)
-        local firstX = rowEnds(firstY) + (firstY - startY) / 2
+        local _, firstRight = rowEnds(firstY)
+        local firstX = firstRight - (firstY - startY) / 2
 
-        for i, depth in ipairs(frontDepths(job, cut)) do
-            if gap == 0 and i == 1 then
-                program.start(cut, point(firstX, startY))
-            else
-                program.rapid(firstX, startY)
-            end
-            program.rapidZ(job.keyHeight + PLASTIC + 0.100)
-            program.feedZ(depth, cut.plungeFeed)
-            local turn = cut.turnRadius
-            local returnY = startY
-            local outline = {}
-            for row = 0, rows do
-                local y = firstY + (lastY - firstY) * row / rows
-                local from, to = rowEnds(y)
-                local entry = (y - returnY) / 2
-                program.follow({point(from + entry, returnY)}, cut.returnFeed)
-                program.follow({
-                    point(from + entry, y, {x = from + entry, y = y - entry, ccw = false}),
-                    point(to - turn, y),
-                    point(to - turn, y - 2 * turn, {x = to - turn, y = y - turn, ccw = false}),
-                }, cut.feed)
-                returnY = y - 2 * turn
-                table.insert(outline, row + 1, point(from, y))
-                table.insert(outline, row + 2, point(to, y))
-            end
-            -- The rounded turns leave a little beside the keys: follow both keys and the last row once
-            table.insert(outline, 1, point(outline[1].x, startY))
-            program.follow({outline[1]}, cut.returnFeed)
-            program.follow(roundCorners(outline, cut.trimRadius), cut.feed)
-            -- Come away from the plastic before lifting
-            local x1, x2 = rowEnds(lastY)
-            program.follow({point((x1 + x2) / 2, startY)}, cut.feed)
-            program.rapidZ(job.keyHeight + cut.retract)
+        if gap == 0 then
+            program.start(cut, point(firstX, startY))
+        else
+            program.rapid(firstX, startY)
         end
+        program.rapidZ(job.keyHeight + PLASTIC + 0.100)
+        program.feedZ(cut.bottomZ, cut.plungeFeed)
+        local turn = cut.turnRadius
+        local returnY = startY
+        local outline = {}
+        for row = 0, rows do
+            local y = firstY + (lastY - firstY) * row / rows
+            local left, right = rowEnds(y)
+            local entry = (y - returnY) / 2
+            program.follow({point(right - entry, returnY)}, cut.returnFeed)
+            program.follow({
+                point(right - entry, y, {x = right - entry, y = y - entry, ccw = true}),
+                point(left + turn, y),
+                point(left + turn, y - 2 * turn, {x = left + turn, y = y - turn, ccw = true}),
+            }, cut.feed)
+            returnY = y - 2 * turn
+            table.insert(outline, row + 1, point(right, y))
+            table.insert(outline, row + 2, point(left, y))
+        end
+        -- The rounded turns leave a little beside the keys: follow both keys and the last row once
+        table.insert(outline, 1, point(outline[1].x, startY))
+        program.follow({outline[1]}, cut.returnFeed)
+        program.follow(roundCorners(outline, cut.trimRadius), cut.feed)
+        -- Come away from the plastic before lifting
+        local left, right = rowEnds(lastY)
+        program.follow({point((left + right) / 2, startY)}, cut.feed)
+        program.rapidZ(job.keyHeight + cut.retract)
     end
     program.finish(cut)
 end
@@ -653,17 +686,18 @@ local function frontEdges(program, job, cut, side)
     local lead = cut.lead
     local started = false
     for _, key in ipairs(job.keys) do
-        local x = -key.size.width / 2 - cut.offset
         local y1, y2 = cut.startY - DATUM_Y, cut.endY - DATUM_Y
+        local x1 = -halfWidth(key.size, side, y1, false) - cut.offset
+        local x2 = -halfWidth(key.size, side, y2, false) - cut.offset
         local path = {
-            point(x - 3 * lead, y1 - lead),     -- above the start
-            point(x - 2 * lead, y1 - lead),     -- at depth
-            point(x - lead, y1 - lead),
-            point(x, y1, {x = x - lead, y = y1, ccw = true}),
-            point(x, y2),
-            point(x - lead, y2 + lead, {x = x - lead, y = y2, ccw = true}),
-            point(x - 2 * lead, y2 + lead),
-            point(x - 3 * lead, y2 + lead),     -- lifted
+            point(x1 - 3 * lead, y1 - lead),    -- above the start
+            point(x1 - 2 * lead, y1 - lead),    -- at depth
+            point(x1 - lead, y1 - lead),
+            point(x1, y1, {x = x1 - lead, y = y1, ccw = true}),
+            point(x2, y2),
+            point(x2 - lead, y2 + lead, {x = x2 - lead, y = y2, ccw = true}),
+            point(x2 - 2 * lead, y2 + lead),
+            point(x2 - 3 * lead, y2 + lead),    -- lifted
         }
         path = place(key.size, side == "left" and path or mirrored(path))
 
@@ -730,6 +764,9 @@ function KeyToolpaths.problems(job)
         local size, last = key.size, job.keys[i - 1]
         check(within(size.width, WIDTH_RANGE), "Key %d measures %.3f\" wide", key.number, size.width)
         check(math.abs(size.angle) <= ANGLE_LIMIT, "Key %d is turned %.2f degrees", key.number, size.angle)
+        local difference = math.deg(math.atan(size.tailLean - size.frontLean))
+        check(math.abs(difference) <= ANGLE_LIMIT, "The tail of key %d is turned %.2f degrees from its front",
+            key.number, difference)
         for _, step in ipairs({size.leftStep, size.rightStep}) do
             check(step == 0 or within(step, STEP_RANGE), "Key %d has a shoulder %.3f\" wide", key.number, step)
         end
@@ -760,6 +797,23 @@ end
 
 -- ---------- The whole file ----------
 
+-- Every pass in the order it is cut. Shape offers these when only some of them should run.
+KeyToolpaths.PASSES = {
+    {key = "topRough", label = "T17  Top rough", cut = topRough},
+    {key = "frontRough", label = "T17  Front rough", cut = frontRough},     -- same tool, so no tool change in between
+    {key = "topFinish", label = "T19  Top finish", cut = topFinish},
+    {key = "cornerRough", label = "T14  Shoulder corners, rough",
+        cut = function(program, job) corners(program, job, CUTS.cornerRough) end},
+    {key = "corners", label = "T16  Shoulder corners, finish",
+        cut = function(program, job) corners(program, job, CUTS.corners) end},
+    {key = "chamfer", label = "T13  Chamfer", cut = chamfer},
+    {key = "frontLeft", label = "T11  Front finish, left edges",
+        cut = function(program, job) frontEdges(program, job, CUTS.frontLeft, "left") end},
+    {key = "frontRight", label = "T12  Front finish, right edges",
+        cut = function(program, job) frontEdges(program, job, CUTS.frontRight, "right") end},
+    {key = "underpass", label = "T18  Underpass (dovetail)", cut = underpass},
+}
+
 -- The same job with only one key to cut, and how far the finished keys beside it reach
 local function oneKeyJob(job)
     local result = setmetatable({}, {__index = job})
@@ -780,11 +834,13 @@ end
 
 -- job = {
 --     half = "Lower" or "Upper",
---     keys = the half's 26 white keys in order, each with number and size = {x, angle, width, leftStep, rightStep},
+--     keys = the half's 26 white keys in order, each with number and
+--         size = {x, angle, width, leftStep, rightStep, frontLean, tailLean} (see KeyToolpaths.inset),
 --     keyHeight, lowestKeyHeight, highestKeyHeight, shoulderLength, edgeChamfer, lipFillet,
 --     frontTrimY = where this half's fronts were trimmed,
 --     settings = a value for each name in SETTINGS,
---     onlyKey = the number of the one key to cut, or nil for all of them
+--     onlyKey = the number of the one key to cut, or nil for all of them,
+--     onlyPasses = {[key of a pass] = true} for the passes to cut, or nil for all of them
 -- }
 -- Returns the G-code as text.
 function KeyToolpaths.build(job)
@@ -795,7 +851,7 @@ function KeyToolpaths.build(job)
     program.add("(%s SHAPING)", job.half:upper())
     program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f)",
         job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet, job.frontTrimY)
-    for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer, CUTS.topRough,
+    for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer,
         CUTS.cornerRough, CUTS.corners, CUTS.frontRough, CUTS.underpass, CUTS.topFinish}) do
         program.add("(T%d D=%g - %s)", cut.tool, cut.diameter, cut.kind)
     end
@@ -803,15 +859,9 @@ function KeyToolpaths.build(job)
     program.add("G20")
     program.add("G53 G0 Z0.")
 
-    topRough(program, job)
-    topFinish(program, job)
-    corners(program, job, CUTS.cornerRough)
-    corners(program, job, CUTS.corners)
-    chamfer(program, job)
-    frontRough(program, job)
-    frontEdges(program, job, CUTS.frontLeft, "left")
-    frontEdges(program, job, CUTS.frontRight, "right")
-    underpass(program, job)
+    for _, pass in ipairs(KeyToolpaths.PASSES) do
+        if not job.onlyPasses or job.onlyPasses[pass.key] then pass.cut(program, job) end
+    end
 
     program.add("")
     program.add("M30")
