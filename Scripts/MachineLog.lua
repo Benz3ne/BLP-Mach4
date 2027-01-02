@@ -14,6 +14,8 @@ local LOG_DIR = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\Machine\\"
 local KEEP_DAYS = 90
 local HEARTBEAT_SECONDS = 300
 local LOW_BUFFER_LEVEL = 50         -- controller motion buffer; about 177 when idle
+local FREEZE_SECONDS = 2            -- the screen's timer runs every 0.1 s, so a longer gap is a freeze
+local DUST_BOOT_SECONDS = 3         -- time for the boot to reach its sensor
 local MAX_REPEATS_PER_SECOND = 10   -- per event; the rest are counted, not written
 local MAX_WAITING_LINES = 5000      -- held in memory while the file is locked (open in Excel)
 local MAX_ERRORS = 20               -- the logger switches itself off after this many
@@ -68,6 +70,10 @@ local repeats = {}
 local signalStates = {}
 local watchedValues = {}
 local lastHeartbeat = 0
+local lastPoll = nil
+local bootSwitchedAt = nil
+local programRun = nil              -- start time, lowest buffer and last line of the running program
+local longestLoopTime = 0
 local errorCount = 0
 local noteDialog = nil
 
@@ -184,6 +190,7 @@ MachineLog.Signal = safely(function(signal, state)
     if IGNORED_EVENTS[name] then return end
     logEvent("Signal", name, signalStates[signal], state, SIGNAL_LABELS[name])
     signalStates[signal] = state
+    if signal == mc.OSIG_OUTPUT3 then bootSwitchedAt = os.clock() end
 end)
 
 -- Called by the screen's Message Script for every Mach4 event
@@ -211,7 +218,61 @@ local WATCHED = {
     end},
 }
 
+-- ---------- Machine health, checked on the same timer ----------
+
+local function checkFreeze()
+    local now = os.clock()
+    if lastPoll and now - lastPoll > FREEZE_SECONDS then
+        logEvent("Health", "Screen froze", "", "", string.format("for %.1f s", now - lastPoll))
+    end
+    lastPoll = now
+end
+
+local function checkDustBoot()
+    if not bootSwitchedAt or os.clock() - bootSwitchedAt < DUST_BOOT_SECONDS then return end
+    bootSwitchedAt = nil
+    local toldDown = mc.mcSignalGetState((mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT3))) == 1
+    local isUp = mc.mcSignalGetState((mc.mcSignalGetHandle(inst, mc.ISIG_INPUT7))) == 1
+    if toldDown == isUp then
+        logEvent("Health", "Dust boot did not follow", "", "",
+            string.format("told to go %s, sensor says %s", toldDown and "down" or "up", isUp and "up" or "down"))
+    end
+end
+
+-- One line per program: how long it ran, how low the motion buffer got, and how it ended
+local function checkProgram()
+    local state = mc.mcCntlGetState(inst)
+    if state >= 100 and state < 200 then
+        programRun = programRun or {start = os.time(), lowestBuffer = math.huge, line = 0}
+        programRun.line = math.max(programRun.line, (mc.mcCntlGetGcodeLineNbr(inst)))
+        -- Tool changes (PV 499) and probing (PV 497) always empty the buffer
+        if mc.mcCntlGetPoundVar(inst, 499) ~= 1 and mc.mcCntlGetPoundVar(inst, 497) ~= 1 then
+            local level = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level"))
+            programRun.lowestBuffer = math.min(programRun.lowestBuffer, level)
+        end
+    elseif programRun then
+        local isFinished = signalStates[mc.OSIG_GCODE_COMPLETE] == 1
+        logEvent("Health", isFinished and "Program finished" or "Program stopped", "", "",
+            string.format("ran %.1f min, lowest buffer %.0f, last line %.0f",
+                (os.time() - programRun.start) / 60, programRun.lowestBuffer, programRun.line))
+        programRun = nil
+    end
+end
+
+-- The ESS keeps its own longest loop time. Logged when it grows by a tenth or more.
+local function checkControllerTiming()
+    local longest = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Timing/MainLoopCycleTimeHigh"))
+    if longest > longestLoopTime * 1.1 then
+        logEvent("Health", "Longest ESS loop time", longestLoopTime, longest)
+        longestLoopTime = longest
+    end
+end
+
 MachineLog.Poll = safely(function()
+    checkFreeze()
+    checkDustBoot()
+    checkProgram()
+    pcall(checkControllerTiming)    -- not every ESS plugin version has this register
     for _, watched in ipairs(WATCHED) do
         local name, getValue = watched[1], watched[2]
         local ok, value = pcall(getValue)
