@@ -92,8 +92,8 @@ local function rotate(x, y, degrees, cx, cy)
     return (x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy
 end
 
--- Size and position of one key from its probed points.
--- Keep in sync with calculate_key_params() in KeytopParametricUpdate.py.
+-- Size and position of one key from its probed points. The angle is the key's front; the tail
+-- gets its own, because tails often aren't straight with their fronts.
 local function measureKey(key, points)
     local left, right, front = points[1], points[2], points[3]
     if #left == 0 or #right == 0 then return nil end
@@ -112,14 +112,14 @@ local function measureKey(key, points)
     cx, cy = cx / count, cy / count
     local angle = ProbeScripts.OptimizeKeyAngle(left, right, front)
 
-    -- Outermost reading on the flat front of the key, and the first reading on the tail.
+    -- Outermost reading on the flat front of the key, and the readings on the tail.
     -- sign is -1 for the left wall and 1 for the right wall.
     local function wall(side, sign)
-        local flat, anyFront, tail, tailY = nil, nil, nil, math.huge
+        local flat, anyFront, tail = nil, nil, {}
         for _, p in ipairs(side) do
             local x, y = rotate(p.x, p.y, angle, cx, cy)
             if p.y > BAND_SPLIT_Y then
-                if y < tailY then tail, tailY = x, y end
+                table.insert(tail, {x = x, y = p.y})
             else
                 if not anyFront or x * sign > anyFront * sign then anyFront = x end
                 if y >= LIP_Y and (not flat or x * sign > flat * sign) then flat = x end
@@ -129,7 +129,23 @@ local function measureKey(key, points)
     end
     local leftFront, leftTail = wall(left, -1)
     local rightFront, rightTail = wall(right, 1)
-    if not (leftFront and rightFront and leftTail and rightTail) then return nil end
+    if not (leftFront and rightFront and #leftTail > 0 and #rightTail > 0) then return nil end
+
+    -- The middle of a side's tail readings, as {y, inset}, and the sums that fit a line through it.
+    -- Without a shoulder the line starts at the side of the front.
+    local function tailSide(tail, frontX, sign, hasShoulder)
+        local side = {y = KeyToolpaths.STEP_Y, inset = 0, product = 0, square = 0}
+        if hasShoulder then
+            local sumY, sumInset = 0, 0
+            for _, p in ipairs(tail) do sumY, sumInset = sumY + p.y, sumInset + (frontX - p.x) * sign end
+            side.y, side.inset = sumY / #tail, sumInset / #tail
+        end
+        for _, p in ipairs(tail) do
+            side.product = side.product + (p.y - side.y) * ((frontX - p.x) * sign - side.inset)
+            side.square = side.square + (p.y - side.y) ^ 2
+        end
+        return side
+    end
 
     local frontYs = {}
     for _, p in ipairs(front) do
@@ -141,12 +157,16 @@ local function measureKey(key, points)
     local x2 = rotate(rightFront, frontY, -angle, cx, cy)
 
     local hasLeft, hasRight = shoulders(key)
+    local left = tailSide(leftTail, leftFront, -1, hasLeft)
+    local right = tailSide(rightTail, rightFront, 1, hasRight)
+    local tailLean = (left.product - right.product) / (left.square + right.square)
     return {
         x = (x1 + x2) / 2,
         angle = -angle,
         width = rightFront - leftFront,
-        leftStep = hasLeft and leftTail - leftFront or 0,
-        rightStep = hasRight and rightFront - rightTail or 0,
+        leftStep = left.inset + tailLean * (KeyToolpaths.STEP_Y - left.y),
+        rightStep = right.inset - tailLean * (KeyToolpaths.STEP_Y - right.y),
+        tailLean = tailLean,
     }
 end
 
@@ -365,6 +385,7 @@ KeyJob.frontTrimY = frontTrimY
 KeyJob.keyHeight = keyHeight
 KeyJob.PREVIEW = PREVIEW
 KeyJob.PART_FILE = PART_FILE
+KeyJob.tailInset = KeyToolpaths.tailInset
 KeyJob.PASSES = KeyToolpaths.PASSES
 KeyJob.TOOLPATH_SETTINGS = TOOLPATH_SETTINGS
 KeyJob.FRONT_TRIM_Y = KeyToolpaths.FRONT_TRIM_Y

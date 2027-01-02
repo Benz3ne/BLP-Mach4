@@ -118,6 +118,9 @@ end
 local function keyOutline(size, shoulderLength, cornerRadius, frontShift)
     local half, r = size.width / 2, cornerRadius
     local shoulderY = DATUM_Y + shoulderLength
+    local function tailX(side, y)
+        return half - KeyJob.tailInset(size, side, y + frontShift)
+    end
     local shape = {}
     for step = 0, 6 do      -- front left corner
         local a = math.rad(180 + step * 15)
@@ -128,10 +131,10 @@ local function keyOutline(size, shoulderLength, cornerRadius, frontShift)
         table.insert(shape, {half - r + r * math.cos(a), FRONT_Y + r + r * math.sin(a)})
     end
     table.insert(shape, {half, shoulderY})
-    table.insert(shape, {half - size.rightStep, shoulderY})
-    table.insert(shape, {half - size.rightStep, TAIL_Y})
-    table.insert(shape, {-half + size.leftStep, TAIL_Y})
-    table.insert(shape, {-half + size.leftStep, shoulderY})
+    table.insert(shape, {tailX("right", shoulderY), shoulderY})
+    table.insert(shape, {tailX("right", TAIL_Y), TAIL_Y})
+    table.insert(shape, {-tailX("left", TAIL_Y), TAIL_Y})
+    table.insert(shape, {-tailX("left", shoulderY), shoulderY})
     table.insert(shape, {-half, shoulderY})
     table.insert(shape, shape[1])
 
@@ -259,6 +262,7 @@ local function readHalf(piano, name)
         usedShoulder, cornerRadius, frontTrimY = KeyJob.usedShoulder(folder, half.isPreview)
     end
     half.frontShift = (frontTrimY or KeyJob.frontTrimY(session)) - KeyJob.FRONT_TRIM_Y
+    half.tailInset = KeyJob.tailInset
     half.shoulder = usedShoulder or ProbeScripts.ShoulderFromCSV(base .. ".csv")
     half.shoulderY = half.shoulder and DATUM_Y + half.frontShift + half.shoulder
     half.keyHeight = KeyJob.keyHeight(folder, half.isPreview)
