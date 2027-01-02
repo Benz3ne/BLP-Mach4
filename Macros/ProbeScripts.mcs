@@ -1468,6 +1468,15 @@ function ProbeScripts.M6_ToolChange(inst)
         end
     end
 
+    -- This script keeps running after Stop, so end it here
+    local function EndIfStopped()
+        if mc.mcCntlGetState(inst) == mc.MC_STATE_IDLE then
+            mc.mcSignalSetState(mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2), 0)     -- keep hold of the tool
+            RestoreOverrides()
+            error("MACHINE_STOPPED", 0)
+        end
+    end
+
     -- Input14 is HIGH when the spindle is at RPM 0
     local function WaitForSpindleStop()
         local hInput14 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT14)
@@ -1477,12 +1486,37 @@ function ProbeScripts.M6_ToolChange(inst)
                 AbortToolChange("Tool change stopped - spindle not at RPM 0 after 30 seconds")
             end
             wx.wxMilliSleep(50)
-            -- This script keeps running after Stop, so end it here
-            if mc.mcCntlGetState(inst) == mc.MC_STATE_IDLE then
-                RestoreOverrides()
-                error("MACHINE_STOPPED", 0)
-            end
+            EndIfStopped()
         end
+    end
+
+    -- Opens the clamp and waits until it is open and the spindle holds no tool (normally 0.2 to
+    -- 0.5 seconds). On 2027-01-01 the clamp never moved although Output2 was on, so it tries
+    -- 3 times, switching the output off in between. Each try is in the machine log.
+    local function OpenClamp(failMessage)
+        local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
+        local hClampOpen = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT16)
+        local hToolPresent = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT17)
+
+        for try = 1, 3 do
+            mc.mcSignalSetState(hOutput2, 1)
+            local startTime = os.clock()
+            while os.clock() - startTime < 1 do
+                if mc.mcSignalGetState(hClampOpen) == 1 and mc.mcSignalGetState(hToolPresent) == 0 then
+                    if MachineLog then MachineLog.Write("Macro", "Clamp opened", "", "", string.format("try %d, after %.2f s", try, os.clock() - startTime)) end
+                    return
+                end
+                wx.wxMilliSleep(50)
+                EndIfStopped()
+            end
+            if MachineLog then
+                MachineLog.Write("Macro", "Clamp did not open", "", "", string.format("try %d, clamp open = %d, tool in spindle = %d",
+                    try, mc.mcSignalGetState(hClampOpen), mc.mcSignalGetState(hToolPresent)))
+            end
+            mc.mcSignalSetState(hOutput2, 0)
+            wx.wxMilliSleep(500)
+        end
+        AbortToolChange(failMessage)
     end
 
     -- Save automation states and disable during tool change
@@ -1570,25 +1604,8 @@ function ProbeScripts.M6_ToolChange(inst)
         GcodeExecuteWait(string.format("G90 G53 G1 Y%.4f F%.1f", pocketY, APPROACH_FEED))
 
         -- Unlock clamp
-        local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
-        mc.mcSignalSetState(hOutput2, 1)
-
-        -- Wait in 100ms cycles until INPUT17 goes LOW and OUTPUT2 reads HIGH (normally 0.3 seconds)
-        local hInput17 = mc.mcSignalGetHandle(inst, mc.ISIG_INPUT17)
-        local startTime = os.clock()
-        while true do
-            local in17  = mc.mcSignalGetState(hInput17)
-            local out2  = mc.mcSignalGetState(hOutput2)
-            if in17 == 0 and out2 == 1 then
-                break
-            end
-            if os.clock() - startTime > 5 then
-                mc.mcSignalSetState(hOutput2, 0)
-                AbortToolChange(string.format("Tool change stopped - the spindle did not release T%d. " ..
-                    "It is still in its rack pocket: jog Y- at least %.1f\" before moving Z or homing", current, PULLOUT_DIST))
-            end
-            wx.wxMilliSleep(100)
-        end
+        OpenClamp(string.format("Tool change stopped - the spindle did not release T%d after 3 tries. " ..
+            "It is still in its rack pocket: jog Y- at least %.1f\" before moving Z or homing", current, PULLOUT_DIST))
         wx.wxMilliSleep(100)
 
         -- Always retract to Z0 after dropping (required for air nozzle sequence)
@@ -1697,8 +1714,8 @@ function ProbeScripts.M6_ToolChange(inst)
         -- Open clamp
         mc.mcSpindleSetDirection(inst, 0)
         WaitForSpindleStop()
-        local hOutput2 = mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT2)
-        mc.mcSignalSetState(hOutput2, 1)
+        OpenClamp(string.format("Tool change stopped before picking up T%d - the clamp did not open after 3 tries, " ..
+            "or there is already a tool in the spindle", requested))
     end
 
     -- Get tool pocket position
@@ -1768,12 +1785,7 @@ function ProbeScripts.M6_ToolChange(inst)
         mc.mcToolSetCurrent(inst, 0)
         mc.mcCntlSetPoundVar(inst, 550, 0)
         mc.mcCntlGcodeExecuteWait(inst, "G49")
-        -- Restore FRO and RRO before error
-        mc.mcCntlSetFRO(inst, savedFRO)
-        mc.mcCntlSetRRO(inst, savedRRO)
-        -- Clear M6 in-progress flag
-        mc.mcCntlSetPoundVar(inst, 499, 0)
-        error(string.format("Failed to pick up T%d - tool presence not detected", requested))
+        AbortToolChange(string.format("Failed to pick up T%d - tool presence not detected", requested))
     end
 
     -- Pullout movement

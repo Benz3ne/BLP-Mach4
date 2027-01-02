@@ -28,6 +28,15 @@ local IGNORED_EVENTS = {
     MSG_IO_CHANGED = true,          -- already logged as a Signal
     MSG_REG_CHANGED = true,         -- constant plugin traffic
     MSG_GCODE_VAR_CHANGED = true,   -- constant while running
+    MSG_GCODE_MESSAGE = true,       -- the text is already logged as a Message
+    OSIG_MOVING_X = true,           -- every move; the position is on every line
+    OSIG_MOVING_Y = true,
+    OSIG_MOVING_Z = true,
+    OSIG_GCODE_DECEL = true,        -- every move
+    OSIG_FH_NOT_ALLOWED = true,     -- every move
+    OSIG_MACHINE_IDLE = true,       -- already logged as Machine state
+    OSIG_MACHINE_PROBING = true,    -- already logged as Machine state
+    OSIG_JOG_ENABLED = true,        -- already logged as Machine state
 }
 
 -- Machine wiring, from the input and output mapping in Machine.ini
@@ -196,7 +205,8 @@ local WATCHED = {
     {"Work offset", function() return (mc.mcCntlGetPoundVar(inst, mc.SV_MOD_GROUP_14)) end},
     {"Motion buffer", function()
         local level = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level"))
-        local running = mc.mcCntlGetState(inst) >= 100
+        local state = mc.mcCntlGetState(inst)
+        local running = state >= 100 and state < 200    -- programs only: single moves always empty it
         return running and level < LOW_BUFFER_LEVEL and "LOW" or "OK"
     end},
 }
