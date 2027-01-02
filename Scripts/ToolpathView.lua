@@ -281,8 +281,8 @@ function ToolpathView.open(parent, firstHalf, firstPosition)
         local dx, dy = x - size.x, y - DATUM_Y - half.frontShift
         local across = dx * math.cos(a) - dy * math.sin(a)
         local isTail = y > half.shoulderY
-        local left = -size.width / 2 + (isTail and half.tailInset(size, "left", y) or 0)
-        local rightSide = size.width / 2 - (isTail and half.tailInset(size, "right", y) or 0)
+        local left = -size.width / 2 + half.inset(size, "left", y, isTail)
+        local rightSide = size.width / 2 - half.inset(size, "right", y, isTail)
         if toward[1] > 0.001 and across > rightSide then return true end
         if toward[1] < -0.001 and across < left then return true end
         return toward[2] < -0.001 and y < FRONT_Y + half.frontShift

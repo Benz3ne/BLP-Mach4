@@ -136,8 +136,9 @@ local NEIGHBOR_CLEARANCE = 0.080
 local DATUM_Y = -1.25           -- shoulder length and key rotation start here
 local LIP = 0.100               -- the keytop sticks out this far in front of the datum
 local TAIL_LENGTH = 6.3         -- datum to past the back of the plastic
+local WIDTH_Y = -0.35           -- where a key's width is measured: the middle of its front
 local STEP_Y = 0.5              -- where each side's shoulder step is measured: just behind the shoulders
-KeyToolpaths.STEP_Y = STEP_Y
+KeyToolpaths.DATUM_Y, KeyToolpaths.WIDTH_Y, KeyToolpaths.STEP_Y = DATUM_Y, WIDTH_Y, STEP_Y
 
 -- The Y numbers in this file fit fronts trimmed at FRONT_TRIM_Y. When a half was trimmed
 -- somewhere else, everything at the front moves with it by frontShift, which build() sets.
@@ -253,13 +254,20 @@ local function mirrored(path)
     return result
 end
 
--- How far a side of the tail is inside the side of the front, at this Y of the fixture. The tail's
--- sides are parallel, but it turns from the front: tailLean is how far it goes right per inch of Y.
-function KeyToolpaths.tailInset(size, side, y)
+-- How far one side of a key is inside a straight line along its width, at this Y of the fixture.
+-- A side without a shoulder is that line. On the other sides, the front and the tail each have their
+-- own angle: frontLean and tailLean are how far they go right per inch of Y.
+function KeyToolpaths.inset(size, side, y, isTail)
     local step = side == "left" and size.leftStep or size.rightStep
-    local lean = side == "left" and size.tailLean or -size.tailLean
-    if step == 0 then return lean * math.max(0, y - STEP_Y) end
-    return step + lean * (y - STEP_Y)
+    local toRight = side == "left" and 1 or -1
+    if step == 0 then return 0 end
+    if isTail then return step + toRight * size.tailLean * (y - STEP_Y) end
+    return toRight * size.frontLean * (y - WIDTH_Y)
+end
+
+-- The same for a Y in the key's own coordinates, measured from the key's center line
+local function halfWidth(size, side, y, isTail)
+    return size.width / 2 - KeyToolpaths.inset(size, side, y + DATUM_Y + frontShift, isTail)
 end
 
 -- The tool's path down one side of a key, from the tail to the front, at "offset" from
@@ -269,12 +277,10 @@ local function sidePath(key, side, offset, shoulderLength, lipRadius, clearance)
     local size = key.size
     local step = side == "left" and size.leftStep or size.rightStep
     local lean = side == "left" and size.tailLean or -size.tailLean
-    local edge = -size.width / 2
     local shoulder = shoulderLength + (clearance and clearance.shoulder or 0)
-    local function tail(y)
-        local inset = KeyToolpaths.tailInset(size, side, y + DATUM_Y + frontShift)
-        return edge + inset - offset * math.sqrt(1 + lean ^ 2)
-    end
+    local function tail(y) return -halfWidth(size, side, y, true) - offset * math.sqrt(1 + lean ^ 2) end
+    local function front(y) return -halfWidth(size, side, y, false) end
+    local edge = front(shoulder)
 
     -- Drawn for the left side, then mirrored for the right
     local path = {point(tail(TAIL_LENGTH), TAIL_LENGTH)}
@@ -289,13 +295,12 @@ local function sidePath(key, side, offset, shoulderLength, lipRadius, clearance)
         local rise = (out * lean + math.sqrt(slant * offset ^ 2 - out ^ 2)) / slant
         table.insert(path, point(tail(shoulder + rise), shoulder + rise))
         table.insert(path, point(edge - offset, shoulder, {x = edge, y = shoulder, ccw = true}))
-    else
-        table.insert(path, point(edge - offset, STEP_Y - DATUM_Y - frontShift))
     end
-    table.insert(path, point(edge - offset, -LIP + lipRadius))
+    local corner = front(-LIP + lipRadius)
+    table.insert(path, point(corner - offset, -LIP + lipRadius))
     if lipRadius > 0 then
-        table.insert(path, point(edge + lipRadius, -LIP - offset,
-            {x = edge + lipRadius, y = -LIP + lipRadius, ccw = true}))
+        table.insert(path, point(corner + lipRadius, -LIP - offset,
+            {x = corner + lipRadius, y = -LIP + lipRadius, ccw = true}))
     end
     return place(size, side == "left" and path or mirrored(path))
 end
@@ -526,9 +531,7 @@ local function cornerPasses(program, job, cut, feed, moveTo, lift)
             if step > 0 then
                 local near, far = cut.offset, cut.reach
                 local wallY, farY = job.shoulderLength + near, job.shoulderLength + far
-                local function tail(y)
-                    return -size.width / 2 + KeyToolpaths.tailInset(size, side, y + DATUM_Y + frontShift)
-                end
+                local function tail(y) return -halfWidth(size, side, y, true) end
                 local wallX, farWallX = tail(wallY) - near, tail(farY) - near
                 local farX = tail(wallY) - far
                 -- Quarter circles lead on and off, so the tool meets and leaves the edges in line with them
@@ -615,8 +618,9 @@ local function frontRough(program, job)
     local function limit(key, side, y)
         local lip = job.lipFillet
         local ahead = math.max(0, DATUM_Y + frontShift - LIP + lip - y)
-        local x = key.size.width / 2 - lip + math.sqrt((reach + lip) ^ 2 - ahead ^ 2)
-        return place(key.size, {point(side == "left" and -x or x, y - DATUM_Y - frontShift)})[1].x
+        local keyY = y - DATUM_Y - frontShift
+        local x = halfWidth(key.size, side, keyY, false) - lip + math.sqrt((reach + lip) ^ 2 - ahead ^ 2)
+        return place(key.size, {point(side == "left" and -x or x, keyY)})[1].x
     end
 
     for gap = 0, #job.keys do
@@ -682,17 +686,18 @@ local function frontEdges(program, job, cut, side)
     local lead = cut.lead
     local started = false
     for _, key in ipairs(job.keys) do
-        local x = -key.size.width / 2 - cut.offset
         local y1, y2 = cut.startY - DATUM_Y, cut.endY - DATUM_Y
+        local x1 = -halfWidth(key.size, side, y1, false) - cut.offset
+        local x2 = -halfWidth(key.size, side, y2, false) - cut.offset
         local path = {
-            point(x - 3 * lead, y1 - lead),     -- above the start
-            point(x - 2 * lead, y1 - lead),     -- at depth
-            point(x - lead, y1 - lead),
-            point(x, y1, {x = x - lead, y = y1, ccw = true}),
-            point(x, y2),
-            point(x - lead, y2 + lead, {x = x - lead, y = y2, ccw = true}),
-            point(x - 2 * lead, y2 + lead),
-            point(x - 3 * lead, y2 + lead),     -- lifted
+            point(x1 - 3 * lead, y1 - lead),    -- above the start
+            point(x1 - 2 * lead, y1 - lead),    -- at depth
+            point(x1 - lead, y1 - lead),
+            point(x1, y1, {x = x1 - lead, y = y1, ccw = true}),
+            point(x2, y2),
+            point(x2 - lead, y2 + lead, {x = x2 - lead, y = y2, ccw = true}),
+            point(x2 - 2 * lead, y2 + lead),
+            point(x2 - 3 * lead, y2 + lead),    -- lifted
         }
         path = place(key.size, side == "left" and path or mirrored(path))
 
@@ -759,9 +764,9 @@ function KeyToolpaths.problems(job)
         local size, last = key.size, job.keys[i - 1]
         check(within(size.width, WIDTH_RANGE), "Key %d measures %.3f\" wide", key.number, size.width)
         check(math.abs(size.angle) <= ANGLE_LIMIT, "Key %d is turned %.2f degrees", key.number, size.angle)
-        local tailAngle = math.deg(math.atan(size.tailLean))
-        check(math.abs(tailAngle) <= ANGLE_LIMIT, "The tail of key %d is turned %.2f degrees from its front",
-            key.number, tailAngle)
+        local difference = math.deg(math.atan(size.tailLean - size.frontLean))
+        check(math.abs(difference) <= ANGLE_LIMIT, "The tail of key %d is turned %.2f degrees from its front",
+            key.number, difference)
         for _, step in ipairs({size.leftStep, size.rightStep}) do
             check(step == 0 or within(step, STEP_RANGE), "Key %d has a shoulder %.3f\" wide", key.number, step)
         end
@@ -830,7 +835,7 @@ end
 -- job = {
 --     half = "Lower" or "Upper",
 --     keys = the half's 26 white keys in order, each with number and
---         size = {x, angle, width, leftStep, rightStep, tailLean} (see KeyToolpaths.tailInset),
+--         size = {x, angle, width, leftStep, rightStep, frontLean, tailLean} (see KeyToolpaths.inset),
 --     keyHeight, lowestKeyHeight, highestKeyHeight, shoulderLength, edgeChamfer, lipFillet,
 --     frontTrimY = where this half's fronts were trimmed,
 --     settings = a value for each name in SETTINGS,
