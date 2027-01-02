@@ -14,8 +14,8 @@ local LOG_DIR = "C:\\Mach4Hobby\\Profiles\\BLP\\Logs\\Machine\\"
 local KEEP_DAYS = 90
 local HEARTBEAT_SECONDS = 300
 local LOW_BUFFER_LEVEL = 50         -- controller motion buffer; about 177 when idle
-local FREEZE_SECONDS = 2            -- the screen's timer runs every 0.1 s, so a longer gap is a freeze
-local DUST_BOOT_SECONDS = 3         -- time for the boot to reach its sensor
+local FREEZE_SECONDS = 0.5          -- the screen's timer runs every 0.1 s, so a longer gap is a freeze
+local BUFFER_SAMPLE_MS = 20         -- how often the motion buffer is read
 local MAX_REPEATS_PER_SECOND = 10   -- per event; the rest are counted, not written
 local MAX_WAITING_LINES = 5000      -- held in memory while the file is locked (open in Excel)
 local MAX_ERRORS = 20               -- the logger switches itself off after this many
@@ -71,7 +71,7 @@ local signalStates = {}
 local watchedValues = {}
 local lastHeartbeat = 0
 local lastPoll = nil
-local bootSwitchedAt = nil
+local lowestBuffer = math.huge      -- since the last Poll
 local programRun = nil              -- start time, lowest buffer and last line of the running program
 local longestLoopTime = 0
 local errorCount = 0
@@ -190,7 +190,6 @@ MachineLog.Signal = safely(function(signal, state)
     if IGNORED_EVENTS[name] then return end
     logEvent("Signal", name, signalStates[signal], state, SIGNAL_LABELS[name])
     signalStates[signal] = state
-    if signal == mc.OSIG_OUTPUT3 then bootSwitchedAt = os.clock() end
 end)
 
 -- Called by the screen's Message Script for every Mach4 event
@@ -211,10 +210,9 @@ local WATCHED = {
     {"Spindle override", function() return (mc.mcSpindleGetOverride(inst)) end},
     {"Work offset", function() return (mc.mcCntlGetPoundVar(inst, mc.SV_MOD_GROUP_14)) end},
     {"Motion buffer", function()
-        local level = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level"))
         local state = mc.mcCntlGetState(inst)
         local running = state >= 100 and state < 200    -- programs only: single moves always empty it
-        return running and level < LOW_BUFFER_LEVEL and "LOW" or "OK"
+        return running and lowestBuffer < LOW_BUFFER_LEVEL and "LOW" or "OK"
     end},
 }
 
@@ -228,14 +226,13 @@ local function checkFreeze()
     lastPoll = now
 end
 
-local function checkDustBoot()
-    if not bootSwitchedAt or os.clock() - bootSwitchedAt < DUST_BOOT_SECONDS then return end
-    bootSwitchedAt = nil
-    local toldDown = mc.mcSignalGetState((mc.mcSignalGetHandle(inst, mc.OSIG_OUTPUT3))) == 1
-    local isUp = mc.mcSignalGetState((mc.mcSignalGetHandle(inst, mc.ISIG_INPUT7))) == 1
-    if toldDown == isUp then
-        logEvent("Health", "Dust boot did not follow", "", "",
-            string.format("told to go %s, sensor says %s", toldDown and "down" or "up", isUp and "up" or "down"))
+-- Short dips are over before the next Poll, so the buffer has its own, faster timer
+local function sampleBuffer()
+    local level = mc.mcRegGetValue((mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level")))
+    lowestBuffer = math.min(lowestBuffer, level)
+    -- Tool changes (PV 499) and probing (PV 497) always empty the buffer
+    if programRun and mc.mcCntlGetPoundVar(inst, 499) ~= 1 and mc.mcCntlGetPoundVar(inst, 497) ~= 1 then
+        programRun.lowestBuffer = math.min(programRun.lowestBuffer, level)
     end
 end
 
@@ -245,11 +242,6 @@ local function checkProgram()
     if state >= 100 and state < 200 then
         programRun = programRun or {start = os.time(), lowestBuffer = math.huge, line = 0}
         programRun.line = math.max(programRun.line, (mc.mcCntlGetGcodeLineNbr(inst)))
-        -- Tool changes (PV 499) and probing (PV 497) always empty the buffer
-        if mc.mcCntlGetPoundVar(inst, 499) ~= 1 and mc.mcCntlGetPoundVar(inst, 497) ~= 1 then
-            local level = mc.mcRegGetValue(mc.mcRegGetHandle(inst, "ESS/Current_Buffer_Level"))
-            programRun.lowestBuffer = math.min(programRun.lowestBuffer, level)
-        end
     elseif programRun then
         local isFinished = signalStates[mc.OSIG_GCODE_COMPLETE] == 1
         logEvent("Health", isFinished and "Program finished" or "Program stopped", "", "",
@@ -270,8 +262,8 @@ end
 
 MachineLog.Poll = safely(function()
     checkFreeze()
-    checkDustBoot()
     checkProgram()
+    sampleBuffer()
     pcall(checkControllerTiming)    -- not every ESS plugin version has this register
     for _, watched in ipairs(WATCHED) do
         local name, getValue = watched[1], watched[2]
@@ -282,6 +274,7 @@ MachineLog.Poll = safely(function()
             watchedValues[name] = value
         end
     end
+    lowestBuffer = math.huge
     if os.time() - lastHeartbeat >= HEARTBEAT_SECONDS then
         lastHeartbeat = os.time()
         logEvent("Session", "Still running")
@@ -338,6 +331,11 @@ MachineLog.Start = safely(function()
     lastHeartbeat = os.time()
     logEvent("Session", "Screen loaded")
     deleteOldLogs()
+
+    if MachineLogBufferTimer then MachineLogBufferTimer:Stop() end
+    MachineLogBufferTimer = wx.wxTimer()
+    MachineLogBufferTimer:Connect(wx.wxEVT_TIMER, safely(sampleBuffer))
+    MachineLogBufferTimer:Start(BUFFER_SAMPLE_MS)
 end)
 
 
