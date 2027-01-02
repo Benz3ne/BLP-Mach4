@@ -61,8 +61,8 @@ local CUTS = {
 
     frontRough = {name = "FRONT FACE ROUGH", tool = 17, diameter = ROUGH_DIAMETER, kind = "FLAT END MILL",
         rpm = 20000, feed = 40, returnFeed = 100, plungeFeed = 50,
-        firstDepth = 0.600, bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025, turnRadius = 0.025, trimRadius = 0.010,
-        startY = -1.4138 - ROUGH_RADIUS, firstY = -1.3138 - ROUGH_RADIUS, lastY = -1.1298 - ROUGH_RADIUS,
+        bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025, turnRadius = 0.025, trimRadius = 0.010,
+        startY = -1.4138 - ROUGH_RADIUS, firstY = -1.3138 - ROUGH_RADIUS, lastY = -1.0048 - ROUGH_RADIUS,
         startX = 0.4498 + ROUGH_RADIUS, endX = 45.5962 - ROUGH_RADIUS,
         retract = 0.27, clearance = 0.67},
 
@@ -571,7 +571,7 @@ local function chamfer(program, job)
     program.finish(cut)
 end
 
--- The front depths: part way down first, then the bottom. On tall keys the rest is deeper
+-- The depths of the front finish: part way down first, then the bottom. On tall keys the rest is deeper
 -- than the first cut, so it is cut in two equal steps to stay gentle on the glued fronts.
 local function frontDepths(job, cut)
     local first = job.keyHeight + PLASTIC - cut.firstDepth
@@ -581,8 +581,8 @@ local function frontDepths(job, cut)
     return {first, cut.bottomZ}
 end
 
--- Removes the front plastic between keys, working back in thin cuts from left to right,
--- so the tool always cuts conventionally. It returns through the space it has just cleared.
+-- Removes the front plastic between keys, working back at full depth in thin cuts from right to
+-- left, so the tool always climb mills. It returns through the space it has just cleared.
 local function frontRough(program, job)
     local cut = CUTS.frontRough
     local startX, endX = cutEnds(job, cut)
@@ -604,42 +604,41 @@ local function frontRough(program, job)
                 rightKey and limit(rightKey, "left", y) or endX
         end
         local rows = math.ceil((lastY - firstY) / cut.stepover)
-        local firstX = rowEnds(firstY) + (firstY - startY) / 2
+        local _, firstRight = rowEnds(firstY)
+        local firstX = firstRight - (firstY - startY) / 2
 
-        for i, depth in ipairs(frontDepths(job, cut)) do
-            if gap == 0 and i == 1 then
-                program.start(cut, point(firstX, startY))
-            else
-                program.rapid(firstX, startY)
-            end
-            program.rapidZ(job.keyHeight + PLASTIC + 0.100)
-            program.feedZ(depth, cut.plungeFeed)
-            local turn = cut.turnRadius
-            local returnY = startY
-            local outline = {}
-            for row = 0, rows do
-                local y = firstY + (lastY - firstY) * row / rows
-                local from, to = rowEnds(y)
-                local entry = (y - returnY) / 2
-                program.follow({point(from + entry, returnY)}, cut.returnFeed)
-                program.follow({
-                    point(from + entry, y, {x = from + entry, y = y - entry, ccw = false}),
-                    point(to - turn, y),
-                    point(to - turn, y - 2 * turn, {x = to - turn, y = y - turn, ccw = false}),
-                }, cut.feed)
-                returnY = y - 2 * turn
-                table.insert(outline, row + 1, point(from, y))
-                table.insert(outline, row + 2, point(to, y))
-            end
-            -- The rounded turns leave a little beside the keys: follow both keys and the last row once
-            table.insert(outline, 1, point(outline[1].x, startY))
-            program.follow({outline[1]}, cut.returnFeed)
-            program.follow(roundCorners(outline, cut.trimRadius), cut.feed)
-            -- Come away from the plastic before lifting
-            local x1, x2 = rowEnds(lastY)
-            program.follow({point((x1 + x2) / 2, startY)}, cut.feed)
-            program.rapidZ(job.keyHeight + cut.retract)
+        if gap == 0 then
+            program.start(cut, point(firstX, startY))
+        else
+            program.rapid(firstX, startY)
         end
+        program.rapidZ(job.keyHeight + PLASTIC + 0.100)
+        program.feedZ(cut.bottomZ, cut.plungeFeed)
+        local turn = cut.turnRadius
+        local returnY = startY
+        local outline = {}
+        for row = 0, rows do
+            local y = firstY + (lastY - firstY) * row / rows
+            local left, right = rowEnds(y)
+            local entry = (y - returnY) / 2
+            program.follow({point(right - entry, returnY)}, cut.returnFeed)
+            program.follow({
+                point(right - entry, y, {x = right - entry, y = y - entry, ccw = true}),
+                point(left + turn, y),
+                point(left + turn, y - 2 * turn, {x = left + turn, y = y - turn, ccw = true}),
+            }, cut.feed)
+            returnY = y - 2 * turn
+            table.insert(outline, row + 1, point(right, y))
+            table.insert(outline, row + 2, point(left, y))
+        end
+        -- The rounded turns leave a little beside the keys: follow both keys and the last row once
+        table.insert(outline, 1, point(outline[1].x, startY))
+        program.follow({outline[1]}, cut.returnFeed)
+        program.follow(roundCorners(outline, cut.trimRadius), cut.feed)
+        -- Come away from the plastic before lifting
+        local left, right = rowEnds(lastY)
+        program.follow({point((left + right) / 2, startY)}, cut.feed)
+        program.rapidZ(job.keyHeight + cut.retract)
     end
     program.finish(cut)
 end
