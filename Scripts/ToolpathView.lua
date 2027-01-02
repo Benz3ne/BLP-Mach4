@@ -37,12 +37,12 @@ local PLASTIC_COLOR, WOOD_COLOR = {250, 248, 240}, {205, 172, 125}
 local EDGE_COLOR, PROBE_COLOR, RAPID_COLOR, TOOL_BODY_COLOR = "#8A8F94", "#D35400", "#B0B7BE", "#C0392B"
 
 local TOOLS = {
-    [15] = {color = "#8E9AA6", label = "Top rough"},
+    [15] = {color = "#8E9AA6", label = "Top rough"},     -- only in toolpaths made before T17 took this over
     [19] = {color = "#1F5FBF", label = "Top finish"},
     [14] = {color = "#E0218A", label = "Corners rough"},
     [16] = {color = "#7D3C98", label = "Corners"},
     [13] = {color = "#C0392B", label = "Chamfer"},
-    [17] = {color = "#5D6D7E", label = "Front rough"},
+    [17] = {color = "#5D6D7E", label = "Rough"},
     [11] = {color = "#148F77", label = "Front left"},
     [12] = {color = "#B7950B", label = "Front right"},
     [18] = {color = "#6E2C00", label = "Underpass"},
@@ -460,7 +460,7 @@ function ToolpathView.open(parent, firstHalf, firstPosition)
     end
     layerBox("keytop", "Keytop", "#FAF8F0")
     layerBox("probe", "Probed points", PROBE_COLOR)
-    for _, tool in ipairs({15, 19, 14, 16, 13, 17, 11, 12, 18}) do
+    for _, tool in ipairs({17, 19, 14, 16, 13, 11, 12, 18}) do
         layerBox(tool, TOOLS[tool].label, TOOLS[tool].color)
     end
     layerBox("rapids", "Rapids", RAPID_COLOR)

@@ -3278,8 +3278,8 @@ KEYTOP_SETTINGS = {
     {
         title = "Make Toolpath: Cuts",
         settings = {
-            {var = 573, label = "Top Rough Depth (T15)", unit = "in", default = 0.050,
-             tooltip = "How far below the trimmed wood T15 cuts between the keytops.\nRaise it if glue is left between the keys."},
+            {var = 573, label = "Top Rough Depth (T17)", unit = "in", default = 0.050,
+             tooltip = "How far below the trimmed wood T17 cuts between the keytops.\nRaise it if glue is left between the keys."},
             {var = 584, label = "Top Finish Depth (T19)", unit = "in", default = 0.050,
              tooltip = "How far below the trimmed wood T19 cuts along the sides of the keytops."},
             {var = 585, label = "Corner Rough Depth (T14)", unit = "in", default = 0.050,
@@ -3287,7 +3287,7 @@ KEYTOP_SETTINGS = {
             {var = 586, label = "Corner Finish Depth (T16)", unit = "in", default = 0.050,
              tooltip = "How far below the trimmed wood the 1/32\" bit cuts in the shoulder corners. It breaks easily when it cuts deep."},
             {var = 574, label = "Top Rough Stock", unit = "in", default = 0.010,
-             tooltip = "What T15 leaves on the sides of the keytops for T19."},
+             tooltip = "What T17 leaves on the sides of the keytops for T19."},
             {var = 575, label = "Front Rough Stock", unit = "in", default = 0.013,
              tooltip = "What T17 leaves on the fronts for T11 and T12."},
             {var = 576, label = "Front Rough Step", unit = "in", default = 0.025,
@@ -3297,8 +3297,8 @@ KEYTOP_SETTINGS = {
     {
         title = "Make Toolpath: Feeds",
         settings = {
-            {var = 577, label = "Top Rough Feed (T15)", unit = "ipm", default = 80,
-             tooltip = "How fast T15 moves while it cuts."},
+            {var = 577, label = "Top Rough Feed (T17)", unit = "ipm", default = 80,
+             tooltip = "How fast T17 moves while it cuts between the keytops."},
             {var = 578, label = "Top Finish Feed (T19)", unit = "ipm", default = 50,
              tooltip = "How fast T19 moves while it cuts."},
             {var = 579, label = "Corner Feed (T14, T16)", unit = "ipm", default = 40,

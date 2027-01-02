@@ -18,11 +18,16 @@ local KeyToolpaths = {}
 
 local PLASTIC = 0.070           -- thickness of the glued keytop plastic
 
+local ROUGH_DIAMETER = 0.4724   -- T17, the upcut that does both roughing passes. Change it when a new size goes in.
+local ROUGH_RADIUS = ROUGH_DIAMETER / 2
+
 local CUTS = {
-    topRough = {name = "TOP FACE ROUGH", tool = 15, diameter = 0.5, kind = "FLAT END MILL",
+    topRough = {name = "TOP FACE ROUGH", tool = 17, diameter = ROUGH_DIAMETER, kind = "FLAT END MILL",
         rpm = 18000, feed = 80, rampFeed = 100, plungeFeed = 50,
-        above = -0.040, offset = 0.260, stepover = 0.200, rampAngle = 4,
-        cornerRadius = 0.063, joinLength = 0.400, backY = 4.73, frontY = -1.27, startX = 0.2745, endX = 45.6455,
+        above = -0.040, stepover = 0.200, rampAngle = 4,
+        cornerRadius = 0.063, joinLength = 0.400,
+        backY = 4.98 - ROUGH_RADIUS, frontY = -1.52 + ROUGH_RADIUS,
+        startX = 0.0245 + ROUGH_RADIUS, endX = 45.8955 - ROUGH_RADIUS,
         retract = 0.57, clearance = 0.97},
 
     topFinish = {name = "TOP FACE FINISH", tool = 19, diameter = 0.228, kind = "FLAT END MILL",
@@ -54,10 +59,11 @@ local CUTS = {
         extraOffsets = {0.005, 0}, cornerRadius = 0,
         backY = 4.9427, startX = 0.174, endX = 45.746, retract = 0.47, clearance = 0.87},
 
-    frontRough = {name = "FRONT FACE ROUGH", tool = 17, diameter = 0.4724, kind = "FLAT END MILL",
+    frontRough = {name = "FRONT FACE ROUGH", tool = 17, diameter = ROUGH_DIAMETER, kind = "FLAT END MILL",
         rpm = 20000, feed = 40, returnFeed = 100, plungeFeed = 50,
         firstDepth = 0.600, bottomZ = -0.5748, stockToLeave = 0.013, stepover = 0.025, turnRadius = 0.025, trimRadius = 0.010,
-        startY = -1.650, firstY = -1.550, lastY = -1.366, startX = 0.686, endX = 45.360,
+        startY = -1.4138 - ROUGH_RADIUS, firstY = -1.3138 - ROUGH_RADIUS, lastY = -1.1298 - ROUGH_RADIUS,
+        startX = 0.4498 + ROUGH_RADIUS, endX = 45.5962 - ROUGH_RADIUS,
         retract = 0.27, clearance = 0.67},
 
     frontLeft = {name = "FRONT LEFT FINISH", tool = 11, diameter = 0.5, kind = "FLAT END MILL",
@@ -795,7 +801,7 @@ function KeyToolpaths.build(job)
     program.add("(%s SHAPING)", job.half:upper())
     program.add("(MADE ON THIS COMPUTER SHOULDER=%.4f KEYHEIGHT=%.4f CHAMFER=%.4f LIP=%.4f FRONT=%.4f)",
         job.shoulderLength, job.keyHeight, job.edgeChamfer, job.lipFillet, job.frontTrimY)
-    for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer, CUTS.topRough,
+    for _, cut in ipairs({CUTS.frontLeft, CUTS.frontRight, CUTS.chamfer,
         CUTS.cornerRough, CUTS.corners, CUTS.frontRough, CUTS.underpass, CUTS.topFinish}) do
         program.add("(T%d D=%g - %s)", cut.tool, cut.diameter, cut.kind)
     end
@@ -804,11 +810,11 @@ function KeyToolpaths.build(job)
     program.add("G53 G0 Z0.")
 
     topRough(program, job)
+    frontRough(program, job)        -- same tool, so there is no tool change in between
     topFinish(program, job)
     corners(program, job, CUTS.cornerRough)
     corners(program, job, CUTS.corners)
     chamfer(program, job)
-    frontRough(program, job)
     frontEdges(program, job, CUTS.frontLeft, "left")
     frontEdges(program, job, CUTS.frontRight, "right")
     underpass(program, job)
